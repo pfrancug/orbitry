@@ -52,7 +52,10 @@ pub use git::{find_git_root, GitInfo};
 pub use health::{check_health, HealthInfo, HealthStatus};
 pub use group::{group_projects, PartRole, ProjectPart, RepoGroup};
 pub use logpump::run_log_pump;
-pub use logs::{clamp_log_limit_mb, DEFAULT_LOG_LIMIT_MB, MAX_LOG_LIMIT_MB, MIN_LOG_LIMIT_MB};
+pub use logs::{
+    clamp_log_limit_mb, read_last_lines, run_log_path, run_log_rotated_path, run_system_log_path,
+    DEFAULT_LOG_LIMIT_MB, MAX_LOG_LIMIT_MB, MIN_LOG_LIMIT_MB,
+};
 pub use manager::{ProcessManager, StartError, Subscription};
 pub use metrics::{MetricsHub, MetricsSnapshot};
 pub use models::{

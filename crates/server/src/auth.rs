@@ -197,7 +197,12 @@ pub fn path_is_public(path: &str) -> bool {
     let path = path.split('?').next().unwrap_or(path);
     matches!(
         path,
-        "/api/auth/login" | "/api/auth/status" | "/login" | "/favicon.ico" | "/favicon.svg"
+        "/api/auth/login"
+            | "/api/auth/status"
+            | "/login"
+            | "/mcp"
+            | "/favicon.ico"
+            | "/favicon.svg"
     ) || path.starts_with("/_app/")
         || path.starts_with("/assets/")
         || path.ends_with(".js")
@@ -224,7 +229,7 @@ pub fn login_redirect_location(path: &str) -> String {
     format!("/login{next_q}")
 }
 
-fn random_token() -> String {
+pub(crate) fn random_token() -> String {
     let mut bytes = [0u8; 32];
     rand::thread_rng().fill_bytes(&mut bytes);
     bytes.iter().map(|b| format!("{b:02x}")).collect()

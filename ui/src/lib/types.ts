@@ -228,6 +228,14 @@ export type AppConfig = {
   lanBound?: boolean;
   /** Saved LAN preference differs from the live bind — restart Orbitry. Present from 0.16.0. */
   lanRestartRequired?: boolean;
+  /** Built-in MCP server. Present from 0.17.0. Older configs omit it (treated as false). */
+  mcpEnabled?: boolean;
+  /** True when an MCP bearer token hash is stored. Present from 0.17.0. */
+  mcpTokenSet?: boolean;
+  /** Loopback MCP URL for this process. Present from 0.17.0. */
+  mcpUrl?: string;
+  /** Fresh MCP bearer token, only present right after generate/regenerate. */
+  mcpToken?: string;
   bridgeStatus?: BridgeStatus;
   ahkStatus?: AhkStatus;
   autostart?: AutostartStatus;

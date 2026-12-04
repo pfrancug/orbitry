@@ -5,6 +5,18 @@ All notable changes to Orbitry are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.16.0] - 2026-12-04
+
+### Added
+
+- Network settings: optional LAN access with a password, private IPv4 dashboard URLs, and a note that bind changes apply after Orbitry restarts. Existing configs keep LAN off.
+- LAN authentication for non-loopback clients: Argon2 password hash in config, login page, HttpOnly SameSite=Strict session cookie (30 days, no Secure), logout, failed-login rate limiting, and session invalidation when the password changes. Loopback stays password-free.
+- Narrow/mobile viewport shows a simplified home: running apps (with stop) and recently used scripts (with run), without the desktop sidebar.
+
+### Changed
+
+- Overview replaces separate recently-run and recently-stopped lists with one “Recently used” list (one entry per project+script, newest first, no status labels, 3 + show more, cap 10). Client storage version bumped; dismissed stopped-run keys are dropped.
+
 ## [0.15.1] - 2026-11-26
 
 ### Changed

@@ -99,6 +99,11 @@ const configState = {
     ],
   },
   autostart: { enabled: true, stale: false },
+  lanAccess: false,
+  lanPasswordSet: false,
+  lanUrls: ["http://192.168.1.10:4280"],
+  lanBound: false,
+  lanRestartRequired: false,
 };
 
 function serializeConfig() {
@@ -682,13 +687,16 @@ async function runSmoke(base) {
         errors.push(`overview running action buttons unequal size: ${sizes.join(", ")}`);
       }
     }
-    // Stopped/recently-done row should still expose icon actions.
-    const stoppedPlay = await page.locator(".section .run-table .row-actions button[title*='Start'], .section .run-table .row-actions button[title*='again'], .section .run-table .row-actions button[aria-label*='Start']").count().catch(() => 0);
-    const stoppedIcons = await page.locator(".section .run-table .row-actions svg.icon").count().catch(() => 0);
-    if (!stoppedIcons) {
-      errors.push("overview stopped section missing icon actions");
+    // Consolidated recently-used list (no status/exit labels).
+    const recentHeading = await page.locator(".section-head h2", { hasText: /Recently used|Ostatnio używane/i }).count();
+    if (!recentHeading) {
+      // Empty recent is fine when the mock has no localStorage history; ensure the stopped list is gone.
+      const stoppedHeading = await page.locator(".section-head h2", { hasText: /Recently stopped|Ostatnio zatrzymane/i }).count();
+      if (stoppedHeading) errors.push("overview still shows the old recently-stopped section");
+    } else {
+      const statusCol = await page.locator(".section .run-table.compact thead th", { hasText: /Status|Stan/i }).count();
+      if (statusCol) errors.push("recently-used table should not show a status column");
     }
-    void stoppedPlay;
 
     await page.goto(`${base}/models`, { waitUntil: "networkidle" });
     await page.waitForSelector(".data-table .grid-row", { timeout: 10_000 });
@@ -853,10 +861,16 @@ async function runSmoke(base) {
     await page.goto(`${base}/settings`, { waitUntil: "networkidle" });
     await page.waitForSelector(".settings-nav", { timeout: 10_000 });
     const settingsNav = await page.locator(".settings-nav-btn").allTextContents();
-    for (const label of ["General", "Appearance", "Open in", "Scanning", "Plugins", "About"]) {
+    for (const label of ["General", "Network", "Appearance", "Open in", "Scanning", "Plugins", "About"]) {
       if (!settingsNav.some((text) => text.trim() === label)) {
         errors.push(`Settings missing category nav button: ${label}`);
       }
+    }
+    await page.locator(".settings-nav-btn", { hasText: "Network" }).click();
+    await page.waitForSelector('[data-settings="network"]', { timeout: 5_000 });
+    const networkCard = await page.locator('[data-settings="network"]').textContent().catch(() => "");
+    if (!/LAN|password|hasło|Sieć|restart/i.test(networkCard || "")) {
+      errors.push(`Network settings card missing expected content: ${networkCard}`);
     }
     await page.locator(".settings-nav-btn", { hasText: "Plugins" }).click();
     await page.waitForSelector('[data-plugin="nodejs"]', { timeout: 5_000 });

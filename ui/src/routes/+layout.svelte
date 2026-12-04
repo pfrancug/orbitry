@@ -1,10 +1,12 @@
 <script lang="ts">
   import { onMount } from "svelte";
+  import { page } from "$app/stores";
   import { fly } from "svelte/transition";
   import "../app.css";
   import AlertStrip from "$lib/components/AlertStrip.svelte";
   import ControlPanel from "$lib/components/ControlPanel.svelte";
   import Icon from "$lib/components/Icon.svelte";
+  import MobileHome from "$lib/components/MobileHome.svelte";
   import ScanBanner from "$lib/components/ScanBanner.svelte";
   import AutostartToast from "$lib/components/AutostartToast.svelte";
   import UpdateBanner from "$lib/components/UpdateBanner.svelte";
@@ -16,7 +18,7 @@
   import { refreshTools } from "$lib/tools.svelte";
   import { initLocale, t } from "$lib/i18n.svelte";
   import { migrateClientStorage } from "$lib/storage";
-  import { refreshVersion, startUpdatePolling, update, updateInProgress } from "$lib/update.svelte";
+  import { refreshVersion, startUpdatePolling, updateInProgress } from "$lib/update.svelte";
   import { findPart } from "$lib/format";
   import { closePanel, refreshRuns, runState } from "$lib/runs.svelte";
   import { refreshMetrics } from "$lib/metrics.svelte";
@@ -24,7 +26,9 @@
   let { children } = $props();
   let sidebarCollapsed = $state(false);
   let bannerEl = $state<HTMLElement | undefined>(undefined);
+  let mobile = $state(false);
   const bannerText = $derived(bannerMessage());
+  const isLogin = $derived($page.url.pathname.startsWith("/login"));
   $effect(() => {
     if (!bannerText) return;
     return armAutoDismiss(bannerEl, {
@@ -77,6 +81,12 @@
 
   onMount(() => {
     loadSidebar();
+    const mq = window.matchMedia("(max-width: 720px)");
+    const syncMobile = () => {
+      mobile = mq.matches;
+    };
+    syncMobile();
+    mq.addEventListener("change", syncMobile);
     refreshAll()
       .catch(() => {
         // refreshAll already stores the error.
@@ -105,84 +115,102 @@
       clearInterval(timer);
       clearInterval(versionTimer);
       window.removeEventListener("keydown", onKey);
+      mq.removeEventListener("change", syncMobile);
     };
   });
 
 </script>
 
-<div
-  class="app-shell"
-  class:sidebar-collapsed={sidebarCollapsed}
-  class:panel-open={runState.panelOpen}
->
-  <Sidebar collapsed={sidebarCollapsed} ontoggle={toggleSidebar} />
-
-  <div class="main-column">
-    <header class="chrome">
-      <div class="chrome-spacer"></div>
-      {#if dash.scan}
-        <div
-          class="scan-pill"
-          class:scanning={dash.scan.state === "scanning"}
-          class:stale={dash.scan.stale}
-          title={dash.scan.error ?? ""}
-        >
-          <span class="scan-dot" aria-hidden="true"></span>
-          {#if dash.scan.state === "scanning" && dash.scan.stale && dash.scan.scannedAt}
-            {t("chrome.cachedVerifying", { time: scanAge(dash.scan.scannedAt) })}
-          {:else if dash.scan.state === "scanning"}
-            {t("chrome.scanning")}
-          {:else if dash.scan.state === "cached" && dash.scan.scannedAt}
-            {t("chrome.cachedScanned", { time: scanAge(dash.scan.scannedAt) })}
-          {:else if dash.scan.error}
-            {t("chrome.scanFailed")}
-          {/if}
-        </div>
-      {/if}
-      <AlertStrip />
-      <button
-        class="icon-btn ghost"
-        type="button"
-        disabled={dash.refreshing || dash.loading}
-        onclick={() => refreshAll(true)}
-        title={t("chrome.refresh")}
-      >
-        <Icon name="refresh" />
-        <span class="btn-label">{dash.refreshing || dash.scan?.state === "scanning" ? t("chrome.verifying") : t("chrome.refresh")}</span>
-      </button>
-    </header>
-
-    <div class="notice-layer">
-      {#if bannerText}
-        <div class="banner" role="status" bind:this={bannerEl}>
-          <span>{bannerText}</span>
-          <button class="icon-btn ghost" type="button" title={t("common.close")} onclick={dismissBanner}>
-            <Icon name="close" size={14} />
-          </button>
-        </div>
-      {/if}
-      <ScanBanner />
-    </div>
-    <div class="toast-stack">
+{#if isLogin}
+  {@render children()}
+{:else if mobile}
+  <div class="mobile-shell">
+    <div class="toast-stack mobile-toasts">
       <UpdateBanner />
       <AutostartToast />
     </div>
     {#if updateInProgress()}
       <UpdateOverlay />
     {/if}
+    <main class="mobile-pane" data-main-scroll>
+      <MobileHome />
+    </main>
+  </div>
+{:else}
+  <div
+    class="app-shell"
+    class:sidebar-collapsed={sidebarCollapsed}
+    class:panel-open={runState.panelOpen}
+  >
+    <Sidebar collapsed={sidebarCollapsed} ontoggle={toggleSidebar} />
 
-    <div class="workspace">
-      <main class="list-pane" data-main-scroll>
-        {@render children()}
-      </main>
-      {#if runState.panelOpen}
-        <div class="control-panel-wrap" transition:panelFly>
-          <ControlPanel part={selectedPart} />
-        </div>
+    <div class="main-column">
+      <header class="chrome">
+        <div class="chrome-spacer"></div>
+        {#if dash.scan}
+          <div
+            class="scan-pill"
+            class:scanning={dash.scan.state === "scanning"}
+            class:stale={dash.scan.stale}
+            title={dash.scan.error ?? ""}
+          >
+            <span class="scan-dot" aria-hidden="true"></span>
+            {#if dash.scan.state === "scanning" && dash.scan.stale && dash.scan.scannedAt}
+              {t("chrome.cachedVerifying", { time: scanAge(dash.scan.scannedAt) })}
+            {:else if dash.scan.state === "scanning"}
+              {t("chrome.scanning")}
+            {:else if dash.scan.state === "cached" && dash.scan.scannedAt}
+              {t("chrome.cachedScanned", { time: scanAge(dash.scan.scannedAt) })}
+            {:else if dash.scan.error}
+              {t("chrome.scanFailed")}
+            {/if}
+          </div>
+        {/if}
+        <AlertStrip />
+        <button
+          class="icon-btn ghost"
+          type="button"
+          disabled={dash.refreshing || dash.loading}
+          onclick={() => refreshAll(true)}
+          title={t("chrome.refresh")}
+        >
+          <Icon name="refresh" />
+          <span class="btn-label">{dash.refreshing || dash.scan?.state === "scanning" ? t("chrome.verifying") : t("chrome.refresh")}</span>
+        </button>
+      </header>
+
+      <div class="notice-layer">
+        {#if bannerText}
+          <div class="banner" role="status" bind:this={bannerEl}>
+            <span>{bannerText}</span>
+            <button class="icon-btn ghost" type="button" title={t("common.close")} onclick={dismissBanner}>
+              <Icon name="close" size={14} />
+            </button>
+          </div>
+        {/if}
+        <ScanBanner />
+      </div>
+      <div class="toast-stack">
+        <UpdateBanner />
+        <AutostartToast />
+      </div>
+      {#if updateInProgress()}
+        <UpdateOverlay />
       {/if}
+
+      <div class="workspace">
+        <main class="list-pane" data-main-scroll>
+          {@render children()}
+        </main>
+        {#if runState.panelOpen}
+          <div class="control-panel-wrap" transition:panelFly>
+            <ControlPanel part={selectedPart} />
+          </div>
+        {/if}
+      </div>
     </div>
   </div>
-</div>
+{/if}
 
 <style>
   .toast-stack {
@@ -196,10 +224,26 @@
     pointer-events: none;
     width: min(26rem, calc(100vw - 2rem));
   }
+  .mobile-shell {
+    height: 100%;
+    height: 100dvh;
+    background: var(--bg);
+    color: var(--text);
+  }
+  .mobile-pane {
+    height: 100%;
+    overflow: auto;
+    overscroll-behavior: contain;
+  }
+  .mobile-toasts {
+    left: 0.75rem;
+    right: 0.75rem;
+    width: auto;
+  }
   @media (max-width: 720px) {
     .toast-stack {
-      left: 1rem;
-      right: 1rem;
+      left: 0.75rem;
+      right: 0.75rem;
       width: auto;
     }
   }

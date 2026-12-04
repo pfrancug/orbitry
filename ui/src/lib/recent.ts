@@ -10,7 +10,7 @@ const RECENT_KEY = "orbitry.recent";
 const FAVORITES_KEY = "orbitry.favorites";
 const DISMISSED_DONE_KEY = "orbitry.recentDoneDismissed";
 
-/** Hard cap for recently-run and recently-stopped lists. */
+/** Hard cap for the consolidated recently-used list (one row per project+script). */
 export const MAX_RECENT = 10;
 /** Rows shown before "Show more". */
 export const RECENT_PREVIEW = 3;

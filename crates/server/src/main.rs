@@ -1,8 +1,10 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
+mod auth;
 mod browser;
 mod console_win;
 mod instance;
+mod lan;
 mod notify;
 mod open;
 mod server;

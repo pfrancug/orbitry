@@ -3,10 +3,13 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
 
+use axum::body::Body;
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
-use axum::extract::{Path, State};
+use axum::extract::{ConnectInfo, Path, Request, State};
+use axum::http::header::{LOCATION, SET_COOKIE};
 use axum::http::StatusCode;
-use axum::response::{IntoResponse, Json};
+use axum::middleware::Next;
+use axum::response::{IntoResponse, Json, Response};
 use axum::routing::{get, post};
 use axum::Router;
 use orbitry_core::{
@@ -27,7 +30,13 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::broadcast;
 use tokio::sync::mpsc::UnboundedSender;
 
+use crate::auth::{
+    clear_session_cookie, client_authenticated, cookie_value, hash_password, is_loopback,
+    login_redirect_location, path_is_public, set_session_cookie, verify_password, AuthState,
+    AuthStatus, LoginBody,
+};
 use crate::instance;
+use crate::lan;
 use crate::shutdown::Shutdown;
 use crate::ui;
 use crate::update::{is_dev_build, UpdateService, VersionInfo};
@@ -55,6 +64,9 @@ struct AppState {
     update: UpdateService,
     shutdown: Shutdown,
     port: u16,
+    /// True when this process bound 0.0.0.0 (LAN). Bind changes need a restart.
+    lan_bound: bool,
+    auth: Arc<AuthState>,
     metrics: MetricsHub,
     startup_autostart: AtomicBool,
     app_autostart: StdMutex<AppAutostartReport>,
@@ -87,6 +99,14 @@ struct ConfigResponse {
     bridge_status: BridgeStatus,
     ahk_status: AhkStatus,
     autostart: AutostartStatus,
+    /// True when a LAN password hash is stored (hash itself is never sent).
+    lan_password_set: bool,
+    /// Private IPv4 dashboard URLs for this machine.
+    lan_urls: Vec<String>,
+    /// Whether this process is currently bound for LAN (0.0.0.0).
+    lan_bound: bool,
+    /// True when saved LAN preference differs from the live bind — restart Orbitry.
+    lan_restart_required: bool,
 }
 
 #[derive(Serialize)]
@@ -181,6 +201,8 @@ async fn serve(
             warnings: Vec::new(),
         }
     };
+    let lan_bound = config.lan_bind_enabled();
+    let auth = Arc::new(AuthState::new(&config_path));
     let state = Arc::new(AppState {
         config_path,
         cache_path,
@@ -190,6 +212,8 @@ async fn serve(
         update: update.clone(),
         shutdown: shutdown.clone(),
         port,
+        lan_bound,
+        auth,
         metrics,
         startup_autostart: AtomicBool::new(true),
         app_autostart: StdMutex::new(AppAutostartReport::default()),
@@ -222,10 +246,21 @@ async fn serve(
         .route("/api/models", get(get_models).post(post_models_scan))
         .route("/api/docker", get(get_docker).post(post_docker))
         .route("/api/docker/logs", get(get_docker_logs))
+        .route("/api/auth/login", post(post_auth_login))
+        .route("/api/auth/logout", post(post_auth_logout))
+        .route("/api/auth/status", get(get_auth_status))
         .fallback(ui::serve_ui)
+        .layer(axum::middleware::from_fn_with_state(
+            Arc::clone(&state),
+            auth_middleware,
+        ))
         .with_state(state.clone());
 
-    let addr = SocketAddr::from(([127, 0, 0, 1], port));
+    let addr = if lan_bound {
+        SocketAddr::from(([0, 0, 0, 0], port))
+    } else {
+        SocketAddr::from(([127, 0, 0, 1], port))
+    };
     let listener = match tokio::net::TcpListener::bind(addr).await {
         Ok(listener) => listener,
         Err(err) => {
@@ -245,17 +280,23 @@ async fn serve(
     }
     let _ = ready.send(Ok(port));
     println!("Orbitry is running at {}", instance::dashboard_url(port));
+    if lan_bound {
+        for url in lan::lan_urls(port) {
+            println!("Orbitry LAN: {url}");
+        }
+    }
     start_scan(Arc::clone(&state));
     start_models_scan(Arc::clone(&state));
     spawn_compose_refresher(Arc::clone(&state));
     spawn_update_checker(Arc::clone(&state));
     spawn_live_refresh(Arc::clone(&state));
 
-
-
     let shutdown_manager = Arc::clone(&manager);
     let shutdown_flag = shutdown.clone();
-    axum::serve(listener, router)
+    axum::serve(
+        listener,
+        router.into_make_service_with_connect_info::<SocketAddr>(),
+    )
         .with_graceful_shutdown(async move {
             tokio::select! {
                 _ = shutdown_flag.wait() => {}
@@ -333,7 +374,7 @@ async fn get_config(
     State(state): State<Arc<AppState>>,
 ) -> Result<Json<ConfigResponse>, (StatusCode, String)> {
     let config = load_config(&state.config_path).map_err(internal)?;
-    Ok(Json(config_response(config)))
+    Ok(Json(config_response(&state, config)))
 }
 
 #[derive(Deserialize)]
@@ -371,6 +412,15 @@ struct ConfigBody {
     /// AutoHotkey plugin toggle. Omitted keeps the saved value.
     #[serde(default)]
     ahk_plugin: Option<bool>,
+    /// LAN access toggle. Omitted keeps the saved value. Requires a password.
+    #[serde(default)]
+    lan_access: Option<bool>,
+    /// New LAN password (plaintext). Hashed with Argon2 before storage.
+    #[serde(default)]
+    lan_password: Option<String>,
+    /// When true, clears the stored LAN password hash and turns LAN access off.
+    #[serde(default)]
+    clear_lan_password: Option<bool>,
 }
 
 async fn put_config(
@@ -405,7 +455,28 @@ async fn put_config(
             .models_include_docs
             .unwrap_or(existing.models_include_docs),
         ahk_plugin: body.ahk_plugin.unwrap_or(existing.ahk_plugin),
+        lan_access: body.lan_access.unwrap_or(existing.lan_access),
+        lan_password_hash: existing.lan_password_hash.clone(),
     };
+    let mut invalidate_sessions = false;
+    if body.clear_lan_password == Some(true) {
+        config.lan_password_hash.clear();
+        config.lan_access = false;
+        invalidate_sessions = true;
+    }
+    if let Some(password) = body.lan_password.as_deref() {
+        let trimmed = password.trim();
+        if !trimmed.is_empty() {
+            config.lan_password_hash = hash_password(trimmed).map_err(|err| (StatusCode::BAD_REQUEST, err))?;
+            invalidate_sessions = true;
+        }
+    }
+    if config.lan_access && !config.lan_password_set() {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            "Set a LAN password before enabling LAN access.".into(),
+        ));
+    }
     config.normalize_autostart_apps();
     config.normalize_ignored_projects();
     config.roots = config
@@ -429,6 +500,9 @@ async fn put_config(
     let overrides_changed = config.port_overrides != existing.port_overrides;
     let models_docs_changed = config.models_include_docs != existing.models_include_docs;
     save_config(&state.config_path, &config).map_err(internal)?;
+    if invalidate_sessions {
+        state.auth.invalidate_all();
+    }
     if overrides_changed {
         state
             .manager
@@ -456,7 +530,7 @@ async fn put_config(
             .map_err(internal)?;
     }
 
-    Ok(Json(config_response(config)))
+    Ok(Json(config_response(&state, config)))
 }
 
 async fn post_run(
@@ -1021,7 +1095,11 @@ async fn maybe_run_app_autostart(state: &AppState) {
     refresh_live_state(state).await;
 }
 
-fn config_response(config: Config) -> ConfigResponse {
+fn config_response(state: &AppState, mut config: Config) -> ConfigResponse {
+    let lan_password_set = config.lan_password_set();
+    let lan_restart_required = config.lan_bind_enabled() != state.lan_bound;
+    // Never send the hash to the client.
+    config.lan_password_hash.clear();
     ConfigResponse {
         bridge_status: bridge_status(config.config_bridge),
         ahk_status: ahk_status(&config),
@@ -1030,8 +1108,92 @@ fn config_response(config: Config) -> ConfigResponse {
             .map(|(kind, pattern)| DefaultPattern { kind, pattern })
             .collect(),
         autostart: autostart_status(),
+        lan_password_set,
+        lan_urls: lan::lan_urls(state.port),
+        lan_bound: state.lan_bound,
+        lan_restart_required,
         config,
     }
+}
+
+async fn auth_middleware(
+    State(state): State<Arc<AppState>>,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    req: Request,
+    next: Next,
+) -> Response {
+    if is_loopback(&addr) {
+        return next.run(req).await;
+    }
+    let path = req.uri().path().to_string();
+    if path_is_public(&path) {
+        return next.run(req).await;
+    }
+    if client_authenticated(&state.auth, req.headers()) {
+        return next.run(req).await;
+    }
+    if path.starts_with("/api/") {
+        return (StatusCode::UNAUTHORIZED, "Authentication required.").into_response();
+    }
+    (
+        StatusCode::TEMPORARY_REDIRECT,
+        [(LOCATION, login_redirect_location(&path))],
+        Body::empty(),
+    )
+        .into_response()
+}
+
+async fn get_auth_status(
+    State(state): State<Arc<AppState>>,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    headers: axum::http::HeaderMap,
+) -> Json<AuthStatus> {
+    let loopback = is_loopback(&addr);
+    let authenticated = loopback || client_authenticated(&state.auth, &headers);
+    Json(AuthStatus {
+        authenticated,
+        loopback,
+        lan_required: !loopback,
+    })
+}
+
+async fn post_auth_login(
+    State(state): State<Arc<AppState>>,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    Json(body): Json<LoginBody>,
+) -> Result<Response, (StatusCode, String)> {
+    let ip = addr.ip().to_string();
+    state.auth.check_rate_limit(&ip).map_err(|err| (StatusCode::TOO_MANY_REQUESTS, err))?;
+    let config = load_config(&state.config_path).map_err(internal)?;
+    if !config.lan_password_set() {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            "LAN password is not configured.".into(),
+        ));
+    }
+    if !verify_password(&body.password, &config.lan_password_hash) {
+        state.auth.record_failure(&ip);
+        return Err((StatusCode::UNAUTHORIZED, "Incorrect password.".into()));
+    }
+    state.auth.clear_failures(&ip);
+    let token = state.auth.create_session().map_err(internal)?;
+    let mut response = Json(serde_json::json!({ "ok": true })).into_response();
+    response.headers_mut().insert(SET_COOKIE, set_session_cookie(&token));
+    Ok(response)
+}
+
+async fn post_auth_logout(
+    State(state): State<Arc<AppState>>,
+    headers: axum::http::HeaderMap,
+) -> Response {
+    if let Some(token) = cookie_value(&headers) {
+        state.auth.revoke_session(&token);
+    }
+    let mut response = Json(serde_json::json!({ "ok": true })).into_response();
+    response
+        .headers_mut()
+        .insert(SET_COOKIE, clear_session_cookie());
+    response
 }
 
 

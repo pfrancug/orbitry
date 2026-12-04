@@ -218,6 +218,16 @@ export type AppConfig = {
   modelsIncludeDocs?: boolean;
   /** Present from 0.14.0. Older configs omit it (treated as true). */
   ahkPlugin?: boolean;
+  /** Present from 0.16.0. Older configs omit it (treated as false). */
+  lanAccess?: boolean;
+  /** True when a LAN password hash is stored. Present from 0.16.0. */
+  lanPasswordSet?: boolean;
+  /** Private IPv4 dashboard URLs. Present from 0.16.0. */
+  lanUrls?: string[];
+  /** Whether this process is bound for LAN (0.0.0.0). Present from 0.16.0. */
+  lanBound?: boolean;
+  /** Saved LAN preference differs from the live bind — restart Orbitry. Present from 0.16.0. */
+  lanRestartRequired?: boolean;
   bridgeStatus?: BridgeStatus;
   ahkStatus?: AhkStatus;
   autostart?: AutostartStatus;

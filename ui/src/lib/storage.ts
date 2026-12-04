@@ -1,6 +1,6 @@
 /** Versioned, backward-compatible helpers for Orbitry's localStorage keys. */
 
-export const STORAGE_VERSION = 5;
+export const STORAGE_VERSION = 6;
 const VERSION_KEY = "orbitry.storageVersion";
 const PREFIX = "orbitry.";
 
@@ -80,6 +80,41 @@ export function migrateClientStorage(): void {
           const parsed = JSON.parse(recentRaw);
           if (Array.isArray(parsed) && parsed.length > 10) {
             localStorage.setItem("orbitry.recent", JSON.stringify(parsed.slice(0, 10)));
+          }
+        }
+      } catch {
+        localStorage.removeItem("orbitry.recent");
+      }
+    }
+    if (from < 6) {
+      // 0.16.0: one "Recently used" list; drop dismissed stopped-run keys.
+      localStorage.removeItem("orbitry.recentDoneDismissed");
+      try {
+        const recentRaw = localStorage.getItem("orbitry.recent");
+        if (recentRaw) {
+          const parsed = JSON.parse(recentRaw);
+          if (!Array.isArray(parsed)) {
+            localStorage.removeItem("orbitry.recent");
+          } else {
+            const seen = new Set<string>();
+            const next = [];
+            for (const item of parsed) {
+              if (!item || typeof item !== "object") continue;
+              const partId = typeof item.partId === "string" ? item.partId : "";
+              const script = typeof item.script === "string" ? item.script : "";
+              if (!partId || !script) continue;
+              const key = `${partId}::${script}`;
+              if (seen.has(key)) continue;
+              seen.add(key);
+              next.push({
+                partId,
+                partName: typeof item.partName === "string" ? item.partName : partId,
+                groupName: typeof item.groupName === "string" ? item.groupName : "",
+                script,
+                at: typeof item.at === "number" ? item.at : Date.now(),
+              });
+            }
+            localStorage.setItem("orbitry.recent", JSON.stringify(next.slice(0, 10)));
           }
         }
       } catch {

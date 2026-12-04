@@ -13,12 +13,8 @@
     warningsForRun,
   } from "$lib/format";
   import {
-    clearAllDone,
     clearAllRecent,
     clearLegacyFavorites,
-    dismissDone,
-    doneKey,
-    loadDismissedDone,
     loadRecent,
     removeRecent,
     type RecentScript,
@@ -48,7 +44,6 @@
   let confirmStop = $state(false);
   const locale = $derived(i18n.locale);
   let recent = $state<RecentScript[]>(loadRecent());
-  let dismissedDone = $state<string[]>(loadDismissedDone());
   let clock: ReturnType<typeof setInterval> | undefined;
 
   $effect(() => {
@@ -56,7 +51,6 @@
     clock = setInterval(() => {
       now = Date.now();
       recent = loadRecent();
-      dismissedDone = loadDismissedDone();
     }, 1000);
     return () => clearInterval(clock);
   });
@@ -73,14 +67,6 @@
       running.filter((run) => run.health?.status === "fail" && !warningsForRun(run, allWarnings).some((item) => item.code === "health_fail")).length +
       issues.length,
   );
-  const recentDone = $derived(
-    runState.runs
-      .filter((run) => run.status === "exited" || run.status === "failed")
-      .filter((run) => !dismissedDone.includes(doneKey(run.partId, run.script, run.endedAt, run.id)))
-      .slice()
-      .sort((a, b) => (b.endedAt ?? b.startedAt) - (a.endedAt ?? a.startedAt))
-      .slice(0, MAX_RECENT),
-  );
   const recentAvailable = $derived(
     recent.filter((item) => findPart(item.partId, dash.groups)).slice(0, MAX_RECENT),
   );
@@ -91,14 +77,6 @@
 
   function removeRecentItem(partId: string, script: string) {
     recent = removeRecent(partId, script);
-  }
-
-  function dismissStopped(run: Run) {
-    dismissedDone = dismissDone(doneKey(run.partId, run.script, run.endedAt, run.id));
-  }
-
-  function clearStopped() {
-    dismissedDone = clearAllDone(recentDone.map((run) => doneKey(run.partId, run.script, run.endedAt, run.id)));
   }
 
   function processCount(n: number): string {
@@ -215,7 +193,6 @@
     {#if recentAvailable.length > 0}
       <div class="recent-under-empty">
         <RecentScriptRows
-          mode="recent"
           recent={recentAvailable}
           {now}
           onClearAll={clearRecentList}
@@ -316,14 +293,13 @@
   {/if}
 </section>
 
-{#if recentDone.length > 0}
+{#if running.length > 0 && recentAvailable.length > 0}
   <section class="section">
     <RecentScriptRows
-      mode="stopped"
-      stopped={recentDone}
+      recent={recentAvailable}
       {now}
-      onClearAll={clearStopped}
-      onDismissStopped={dismissStopped}
+      onClearAll={clearRecentList}
+      onRemoveRecent={removeRecentItem}
     />
   </section>
 {/if}

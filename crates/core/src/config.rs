@@ -215,6 +215,16 @@ pub struct Config {
     /// the default. On non-Windows hosts the plugin stays unavailable.
     #[serde(default = "default_true", skip_serializing_if = "is_true")]
     pub ahk_plugin: bool,
+    /// When true, the HTTP server should bind on all interfaces so the LAN can
+    /// reach the dashboard. Requires a LAN password. Older configs omit it
+    /// (treated as false — loopback only). Present from 0.16.0.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub lan_access: bool,
+    /// Argon2 password hash for LAN access. Never send this to the UI; the API
+    /// clears it before responding and exposes `lanPasswordSet` instead.
+    /// Older configs omit it (empty — LAN cannot be enabled). Present from 0.16.0.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub lan_password_hash: String,
 }
 
 impl Default for Config {
@@ -232,11 +242,22 @@ impl Default for Config {
             open_in: OpenInTargets::default(),
             models_include_docs: false,
             ahk_plugin: true,
+            lan_access: false,
+            lan_password_hash: String::new(),
         }
     }
 }
 
 impl Config {
+    pub fn lan_password_set(&self) -> bool {
+        !self.lan_password_hash.trim().is_empty()
+    }
+
+    /// LAN bind is only effective when access is on and a password exists.
+    pub fn lan_bind_enabled(&self) -> bool {
+        self.lan_access && self.lan_password_set()
+    }
+
     pub fn with_root(mut self, root: impl Into<String>) -> Self {
         let root = root.into();
         if !self

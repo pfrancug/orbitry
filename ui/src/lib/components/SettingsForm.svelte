@@ -1,5 +1,6 @@
 <script lang="ts">
-  import { addPattern, addRoot, browseFolder, dash, removePattern, removeRoot, setAhkPlugin, setAutoCheckUpdates, setConfigBridge, setLogLimitMb, addIgnoredProject, removeIgnoredProject, setDesktopNotifications, setModelsIncludeDocs, setOpenInTarget, setStartWithSystem } from "$lib/dashboard.svelte";
+  import { addPattern, addRoot, browseFolder, clearLanPassword, dash, removePattern, removeRoot, setAhkPlugin, setAutoCheckUpdates, setConfigBridge, setLanAccess, setLanPassword, setLogLimitMb, addIgnoredProject, removeIgnoredProject, setDesktopNotifications, setModelsIncludeDocs, setOpenInTarget, setStartWithSystem } from "$lib/dashboard.svelte";
+  import { logout } from "$lib/api";
   import { desktopOs, formatCheckedAt, pathsEqual, resolveOpenIn, shortPath } from "$lib/format";
   import { i18n, setLocale, t, type Locale } from "$lib/i18n.svelte";
   import { checkForUpdate, installUpdate, update } from "$lib/update.svelte";
@@ -8,7 +9,7 @@
 
   const CHANGELOG_URL = "https://github.com/pfrancug/orbitry/blob/main/CHANGELOG.md";
 
-  type SettingsCategory = "general" | "appearance" | "openin" | "scanning" | "plugins" | "about";
+  type SettingsCategory = "general" | "network" | "appearance" | "openin" | "scanning" | "plugins" | "about";
 
   const locale = $derived(i18n.locale);
 
@@ -17,10 +18,13 @@
   let scope = $state<ScriptScope>("shared");
   let pattern = $state("");
   let ignoreDraft = $state("");
+  let lanPasswordDraft = $state("");
+  let lanPasswordConfirm = $state("");
 
   const categories = $derived(
     [
       { id: "general" as const, label: t("settings.cat.general") },
+      { id: "network" as const, label: t("settings.cat.network") },
       { id: "appearance" as const, label: t("settings.cat.appearance") },
       { id: "openin" as const, label: t("settings.cat.openIn") },
       { id: "scanning" as const, label: t("settings.cat.scanning") },
@@ -28,6 +32,27 @@
       { id: "about" as const, label: t("settings.cat.about") },
     ] as const,
   );
+
+  async function saveLanPassword(event: Event) {
+    event.preventDefault();
+    if (!lanPasswordDraft.trim()) return;
+    if (lanPasswordDraft !== lanPasswordConfirm) {
+      dash.error = t("settings.network.passwordMismatch");
+      return;
+    }
+    await setLanPassword(lanPasswordDraft);
+    lanPasswordDraft = "";
+    lanPasswordConfirm = "";
+  }
+
+  async function onLogout() {
+    try {
+      await logout();
+      window.location.href = "/login";
+    } catch (err: unknown) {
+      dash.error = err instanceof Error ? err.message : t("login.failed");
+    }
+  }
 
   async function submit(event: Event) {
     event.preventDefault();
@@ -207,6 +232,79 @@
               {/each}
             </select>
           </label>
+        </section>
+      {:else if category === "network"}
+        <section class="settings-card" data-settings="network">
+          <h2 class="settings-heading">{t("settings.network.title")}</h2>
+          <p class="settings-hint">{t("settings.network.hint")}</p>
+          <label class="check-row autostart-row" title={!dash.config.lanPasswordSet ? t("settings.network.passwordRequired") : undefined}>
+            <input
+              type="checkbox"
+              checked={dash.config.lanAccess === true}
+              disabled={dash.saving || !dash.config.lanPasswordSet}
+              onchange={(event) => setLanAccess(event.currentTarget.checked)}
+            />
+            {t("settings.network.lanAccess")}
+          </label>
+          <p class="hint">{t("settings.network.lanAccessHint")}</p>
+          {#if dash.config.lanRestartRequired}
+            <p class="hint warn-hint">{t("settings.network.restartRequired")}</p>
+          {/if}
+          <p class="hint">{t("settings.network.firewallHint")}</p>
+
+          <h3 class="settings-subheading">{t("settings.network.password")}</h3>
+          <p class="hint">
+            {dash.config.lanPasswordSet ? t("settings.network.passwordSet") : t("settings.network.passwordUnset")}
+          </p>
+          <form class="root-form lan-password-form" onsubmit={saveLanPassword}>
+            <label class="sr-only" for="lan-password">{t("settings.network.password")}</label>
+            <input
+              id="lan-password"
+              type="password"
+              autocomplete="new-password"
+              bind:value={lanPasswordDraft}
+              placeholder={t("settings.network.passwordPh")}
+              disabled={dash.saving}
+            />
+            <label class="sr-only" for="lan-password-confirm">{t("settings.network.passwordConfirm")}</label>
+            <input
+              id="lan-password-confirm"
+              type="password"
+              autocomplete="new-password"
+              bind:value={lanPasswordConfirm}
+              placeholder={t("settings.network.passwordConfirmPh")}
+              disabled={dash.saving}
+            />
+            <button type="submit" disabled={dash.saving || !lanPasswordDraft.trim()}>
+              {dash.config.lanPasswordSet ? t("settings.network.passwordChange") : t("settings.network.passwordSave")}
+            </button>
+          </form>
+          {#if dash.config.lanPasswordSet}
+            <div class="page-actions" style="margin-top: 0.55rem;">
+              <button class="btn ghost" type="button" disabled={dash.saving} onclick={() => clearLanPassword()}>
+                {t("settings.network.passwordClear")}
+              </button>
+              <button class="btn ghost" type="button" onclick={onLogout}>
+                {t("settings.network.logout")}
+              </button>
+            </div>
+          {/if}
+
+          <h3 class="settings-subheading">{t("settings.network.urls")}</h3>
+          {#if (dash.config.lanUrls ?? []).length === 0}
+            <p class="hint">{t("settings.network.urlsEmpty")}</p>
+          {:else}
+            <ul class="lan-url-list">
+              {#each dash.config.lanUrls ?? [] as url (url)}
+                <li><code>{url}</code></li>
+              {/each}
+            </ul>
+          {/if}
+          {#if dash.config.lanAccess && dash.config.lanBound}
+            <p class="hint">{t("settings.network.urlsLive")}</p>
+          {:else}
+            <p class="hint">{t("settings.network.urlsPreview")}</p>
+          {/if}
         </section>
       {:else if category === "appearance"}
         <section class="settings-card">
@@ -648,4 +746,29 @@
     white-space: nowrap;
   }
   .changelog-link:hover { text-decoration: underline; }
+  .settings-subheading {
+    margin: 1rem 0 0.35rem;
+    font-size: var(--font-size-sm);
+    font-weight: 600;
+  }
+  .warn-hint { color: var(--warn); }
+  .lan-password-form {
+    grid-template-columns: 1fr 1fr auto;
+  }
+  .lan-url-list {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    display: grid;
+    gap: 0.35rem;
+  }
+  .lan-url-list code {
+    font-family: var(--mono);
+    font-size: 12px;
+  }
+  @media (max-width: 720px) {
+    .lan-password-form {
+      grid-template-columns: 1fr;
+    }
+  }
 </style>

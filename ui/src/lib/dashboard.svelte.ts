@@ -331,6 +331,9 @@ function withOverrides(next: {
   openIn?: import("./types").OpenInTargets;
   modelsIncludeDocs?: boolean;
   ahkPlugin?: boolean;
+  lanAccess?: boolean;
+  lanPassword?: string;
+  clearLanPassword?: boolean;
 }) {
   return {
     roots: next.roots,
@@ -350,6 +353,9 @@ function withOverrides(next: {
     },
     modelsIncludeDocs: next.modelsIncludeDocs ?? dash.config?.modelsIncludeDocs ?? false,
     ahkPlugin: next.ahkPlugin ?? dash.config?.ahkPlugin ?? true,
+    lanAccess: next.lanAccess ?? dash.config?.lanAccess ?? false,
+    ...(next.lanPassword != null ? { lanPassword: next.lanPassword } : {}),
+    ...(next.clearLanPassword ? { clearLanPassword: true } : {}),
   };
 }
 
@@ -372,6 +378,7 @@ function applySavedConfig(
     openIn?: import("./types").OpenInTargets;
     modelsIncludeDocs?: boolean;
     ahkPlugin?: boolean;
+    lanAccess?: boolean;
   },
   saved: AppConfig,
 ): AppConfig {
@@ -401,6 +408,13 @@ function applySavedConfig(
   ) {
     next = { ...next, ahkPlugin: payload.ahkPlugin };
   }
+  // lanAccess=false is omitted from the saved file; keep the value we wrote.
+  if (
+    payload.lanAccess != null &&
+    (!Object.prototype.hasOwnProperty.call(saved, "lanAccess") || saved.lanAccess == null)
+  ) {
+    next = { ...next, lanAccess: payload.lanAccess };
+  }
   return next;
 }
 
@@ -427,6 +441,9 @@ export async function persist(next: {
   openIn?: import("./types").OpenInTargets;
   modelsIncludeDocs?: boolean;
   ahkPlugin?: boolean;
+  lanAccess?: boolean;
+  lanPassword?: string;
+  clearLanPassword?: boolean;
 }) {
   dash.error = null;
   const refreshProjects = shouldRefreshProjects(next);
@@ -534,6 +551,44 @@ export async function setAhkPlugin(enabled: boolean) {
     roots: dash.config.roots,
     scriptPatterns: dash.config.scriptPatterns,
     ahkPlugin: enabled,
+  });
+}
+
+export async function setLanAccess(enabled: boolean) {
+  if (!dash.config) return;
+  if (enabled && !dash.config.lanPasswordSet) {
+    dash.error = t("settings.network.passwordRequired");
+    return;
+  }
+  await persist({
+    roots: dash.config.roots,
+    scriptPatterns: dash.config.scriptPatterns,
+    lanAccess: enabled,
+  });
+}
+
+export async function setLanPassword(password: string) {
+  if (!dash.config) return;
+  const value = password.trim();
+  if (!value) {
+    dash.error = t("settings.network.passwordEmpty");
+    return;
+  }
+  await persist({
+    roots: dash.config.roots,
+    scriptPatterns: dash.config.scriptPatterns,
+    lanPassword: value,
+    lanAccess: dash.config.lanAccess ?? false,
+  });
+}
+
+export async function clearLanPassword() {
+  if (!dash.config) return;
+  await persist({
+    roots: dash.config.roots,
+    scriptPatterns: dash.config.scriptPatterns,
+    clearLanPassword: true,
+    lanAccess: false,
   });
 }
 

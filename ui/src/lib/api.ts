@@ -2,6 +2,7 @@ import type { AppConfig, AppWarning, MetricsSnapshot, ModelsInventory, PortOverr
 
 async function request<T>(input: string, init?: RequestInit): Promise<T> {
   const response = await fetch(input, {
+    credentials: "same-origin",
     ...init,
     headers: {
       Accept: "application/json",
@@ -10,6 +11,11 @@ async function request<T>(input: string, init?: RequestInit): Promise<T> {
     },
   });
   const detail = await response.text();
+  if (response.status === 401 && typeof window !== "undefined" && !window.location.pathname.startsWith("/login")) {
+    const next = window.location.pathname + window.location.search;
+    window.location.href = next && next !== "/" ? `/login?next=${encodeURIComponent(next)}` : "/login";
+    throw new Error(detail || "Authentication required.");
+  }
   if (!response.ok) {
     throw new Error(detail || `${response.status} ${response.statusText}`);
   }
@@ -21,6 +27,27 @@ async function request<T>(input: string, init?: RequestInit): Promise<T> {
   } catch {
     throw new Error(`Invalid JSON from ${input}`);
   }
+}
+
+export type AuthStatus = {
+  authenticated: boolean;
+  loopback: boolean;
+  lanRequired: boolean;
+};
+
+export function fetchAuthStatus(): Promise<AuthStatus> {
+  return request("/api/auth/status");
+}
+
+export function login(password: string): Promise<{ ok: boolean }> {
+  return request("/api/auth/login", {
+    method: "POST",
+    body: JSON.stringify({ password }),
+  });
+}
+
+export function logout(): Promise<{ ok: boolean }> {
+  return request("/api/auth/logout", { method: "POST" });
 }
 
 export function fetchProjects(): Promise<ProjectsResponse> {
@@ -49,6 +76,9 @@ export function saveConfig(config: {
   openIn?: import("./types").OpenInTargets;
   modelsIncludeDocs?: boolean;
   ahkPlugin?: boolean;
+  lanAccess?: boolean;
+  lanPassword?: string;
+  clearLanPassword?: boolean;
 }): Promise<AppConfig> {
   return request("/api/config", {
     method: "PUT",

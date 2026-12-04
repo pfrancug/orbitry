@@ -51,6 +51,10 @@ It lives in your tray, always a glance away.
 
 Grab the latest build for Windows, macOS, or Linux from the [Releases](https://github.com/pfrancug/orbitry/releases) page. Once it's installed, Orbitry can check for a newer version from the tray and update itself when you ask it to.
 
+## LAN access
+
+By default the dashboard listens on loopback only. In Settings → Network you can turn on LAN access, set a password, and copy this machine’s private IPv4 URLs. Other devices on the local network then sign in with that password. On Windows, allow inbound TCP on Orbitry’s port in the Private firewall profile so those devices can connect. Changing the bind address applies after you restart Orbitry.
+
 ## Status
 
 Early. In the making. The orbit is taking shape.

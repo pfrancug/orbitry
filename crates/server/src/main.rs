@@ -5,7 +5,6 @@ mod browser;
 mod console_win;
 mod instance;
 mod lan;
-mod mcp;
 mod notify;
 mod open;
 mod server;
@@ -16,7 +15,7 @@ mod update;
 
 use std::path::PathBuf;
 
-use clap::{Parser, Subcommand};
+use clap::Parser;
 use orbitry_core::{config_path, load_config, save_config};
 use tokio::sync::mpsc;
 
@@ -58,15 +57,6 @@ struct Args {
     /// Start silently in the tray (used by OS login autostart). Does not open the browser.
     #[arg(long, hide = true)]
     autostart: bool,
-
-    #[command(subcommand)]
-    command: Option<Command>,
-}
-
-#[derive(Subcommand, Debug)]
-enum Command {
-    /// Proxy MCP over stdio to the running Orbitry instance (`/mcp`).
-    Mcp,
 }
 
 fn main() {
@@ -86,9 +76,6 @@ fn main() {
 }
 
 fn run(args: Args) -> Result<(), String> {
-    if matches!(args.command, Some(Command::Mcp)) {
-        return mcp::run_stdio_proxy();
-    }
     if let Some(pid) = args.replace_wait {
         match crate::update::complete_replace(pid, args.port)? {
             crate::update::ReplaceOutcome::LaunchedSuccessor => return Ok(()),

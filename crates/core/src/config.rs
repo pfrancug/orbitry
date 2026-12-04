@@ -225,15 +225,6 @@ pub struct Config {
     /// Older configs omit it (empty — LAN cannot be enabled). Present from 0.16.0.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub lan_password_hash: String,
-    /// Built-in MCP server over Streamable HTTP at `/mcp`. Off by default.
-    /// Older configs omit it (treated as false). Present from 0.17.0.
-    #[serde(default, skip_serializing_if = "is_false")]
-    pub mcp_enabled: bool,
-    /// Argon2 hash of the MCP bearer token for non-loopback clients. Never send
-    /// to the UI; the API clears it and exposes `mcpTokenSet` instead.
-    /// Present from 0.17.0.
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    pub mcp_token_hash: String,
 }
 
 impl Default for Config {
@@ -253,8 +244,6 @@ impl Default for Config {
             ahk_plugin: true,
             lan_access: false,
             lan_password_hash: String::new(),
-            mcp_enabled: false,
-            mcp_token_hash: String::new(),
         }
     }
 }
@@ -267,10 +256,6 @@ impl Config {
     /// LAN bind is only effective when access is on and a password exists.
     pub fn lan_bind_enabled(&self) -> bool {
         self.lan_access && self.lan_password_set()
-    }
-
-    pub fn mcp_token_set(&self) -> bool {
-        !self.mcp_token_hash.trim().is_empty()
     }
 
     pub fn with_root(mut self, root: impl Into<String>) -> Self {

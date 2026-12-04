@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { addPattern, addRoot, browseFolder, clearLanPassword, clearMcpToken, dash, regenerateMcpToken, removePattern, removeRoot, setAhkPlugin, setAutoCheckUpdates, setConfigBridge, setLanAccess, setLanPassword, setLogLimitMb, addIgnoredProject, removeIgnoredProject, setDesktopNotifications, setMcpEnabled, setModelsIncludeDocs, setOpenInTarget, setStartWithSystem } from "$lib/dashboard.svelte";
+  import { addPattern, addRoot, browseFolder, clearLanPassword, dash, removePattern, removeRoot, setAhkPlugin, setAutoCheckUpdates, setConfigBridge, setLanAccess, setLanPassword, setLogLimitMb, addIgnoredProject, removeIgnoredProject, setDesktopNotifications, setModelsIncludeDocs, setOpenInTarget, setStartWithSystem } from "$lib/dashboard.svelte";
   import { logout } from "$lib/api";
   import { desktopOs, formatCheckedAt, pathsEqual, resolveOpenIn, shortPath } from "$lib/format";
   import { i18n, setLocale, t, type Locale } from "$lib/i18n.svelte";
@@ -20,61 +20,6 @@
   let ignoreDraft = $state("");
   let lanPasswordDraft = $state("");
   let lanPasswordConfirm = $state("");
-  let mcpCopied = $state(false);
-
-  const mcpUrl = $derived(dash.config?.mcpUrl ?? `http://127.0.0.1/mcp`);
-  const mcpSnippet = $derived(
-    dash.config?.mcpToken
-      ? JSON.stringify(
-          {
-            mcpServers: {
-              orbitry: {
-                url: mcpUrl,
-                headers: { Authorization: `Bearer ${dash.config.mcpToken}` },
-              },
-            },
-          },
-          null,
-          2,
-        )
-      : JSON.stringify(
-          {
-            mcpServers: {
-              orbitry: {
-                url: mcpUrl,
-              },
-            },
-          },
-          null,
-          2,
-        ),
-  );
-  const mcpStdioSnippet = $derived(
-    JSON.stringify(
-      {
-        mcpServers: {
-          orbitry: {
-            command: "orbitry",
-            args: ["mcp"],
-          },
-        },
-      },
-      null,
-      2,
-    ),
-  );
-
-  async function copyText(value: string) {
-    try {
-      await navigator.clipboard.writeText(value);
-      mcpCopied = true;
-      setTimeout(() => {
-        mcpCopied = false;
-      }, 1500);
-    } catch {
-      dash.error = t("settings.plugin.mcp.copyFailed");
-    }
-  }
 
   const categories = $derived(
     [
@@ -552,68 +497,6 @@
             {t("settings.plugin.ahk.enable")}
           </label>
         </section>
-
-        <section class="settings-card plugin-card" data-plugin="mcp">
-          <header class="plugin-head">
-            <span class="plugin-icon" aria-hidden="true"><Icon name="code" size={16} /></span>
-            <div class="plugin-title">
-              <h2 class="settings-heading">{t("settings.plugin.mcp")}</h2>
-              <span class="plugin-status" class:ok={dash.config.mcpEnabled === true} class:off={dash.config.mcpEnabled !== true}>
-                {dash.config.mcpEnabled ? t("settings.plugin.mcp.on") : t("settings.plugin.mcp.off")}
-              </span>
-            </div>
-          </header>
-          <p class="plugin-reason muted">{t("settings.plugin.mcp.hint")}</p>
-          <label class="check-row autostart-row">
-            <input
-              type="checkbox"
-              checked={dash.config.mcpEnabled === true}
-              disabled={dash.saving}
-              onchange={(event) => setMcpEnabled(event.currentTarget.checked)}
-            />
-            {t("settings.plugin.mcp.enable")}
-          </label>
-          {#if dash.config.mcpEnabled}
-            <h3 class="settings-subheading">{t("settings.plugin.mcp.url")}</h3>
-            <div class="root-form">
-              <code class="mcp-url">{mcpUrl}</code>
-              <button type="button" class="btn ghost" disabled={dash.saving} onclick={() => copyText(mcpUrl)}>
-                {mcpCopied ? t("settings.plugin.mcp.copied") : t("settings.plugin.mcp.copy")}
-              </button>
-            </div>
-            <p class="hint">{t("settings.plugin.mcp.authHint")}</p>
-            <h3 class="settings-subheading">{t("settings.plugin.mcp.token")}</h3>
-            <p class="hint">
-              {dash.config.mcpTokenSet ? t("settings.plugin.mcp.tokenSet") : t("settings.plugin.mcp.tokenUnset")}
-            </p>
-            {#if dash.config.mcpToken}
-              <p class="hint warn-hint">{t("settings.plugin.mcp.tokenOnce")}</p>
-              <code class="mcp-token">{dash.config.mcpToken}</code>
-            {/if}
-            <div class="page-actions" style="margin-top: 0.55rem;">
-              <button class="btn ghost" type="button" disabled={dash.saving} onclick={() => regenerateMcpToken()}>
-                {dash.config.mcpTokenSet ? t("settings.plugin.mcp.tokenRegen") : t("settings.plugin.mcp.tokenGenerate")}
-              </button>
-              {#if dash.config.mcpTokenSet}
-                <button class="btn ghost" type="button" disabled={dash.saving} onclick={() => clearMcpToken()}>
-                  {t("settings.plugin.mcp.tokenClear")}
-                </button>
-              {/if}
-            </div>
-            <h3 class="settings-subheading">{t("settings.plugin.mcp.clientConfig")}</h3>
-            <p class="hint">{t("settings.plugin.mcp.clientConfigHint")}</p>
-            <pre class="mcp-snippet">{mcpSnippet}</pre>
-            <button type="button" class="btn ghost" disabled={dash.saving} onclick={() => copyText(mcpSnippet)}>
-              {t("settings.plugin.mcp.copyConfig")}
-            </button>
-            <h3 class="settings-subheading">{t("settings.plugin.mcp.stdio")}</h3>
-            <p class="hint">{t("settings.plugin.mcp.stdioHint")}</p>
-            <pre class="mcp-snippet">{mcpStdioSnippet}</pre>
-            <button type="button" class="btn ghost" disabled={dash.saving} onclick={() => copyText(mcpStdioSnippet)}>
-              {t("settings.plugin.mcp.copyConfig")}
-            </button>
-          {/if}
-        </section>
       {:else if category === "about"}
         <section class="settings-card">
           <h2 class="settings-heading">{t("settings.updates")}</h2>
@@ -882,26 +765,6 @@
   .lan-url-list code {
     font-family: var(--mono);
     font-size: 12px;
-  }
-  .mcp-url,
-  .mcp-token {
-    display: block;
-    font-family: var(--mono);
-    font-size: 12px;
-    word-break: break-all;
-    margin: 0.35rem 0;
-  }
-  .mcp-snippet {
-    margin: 0.35rem 0 0.55rem;
-    padding: 0.65rem 0.75rem;
-    border: 1px solid var(--line);
-    border-radius: var(--radius, 8px);
-    background: rgba(255, 255, 255, 0.03);
-    font-family: var(--mono);
-    font-size: 11.5px;
-    line-height: 1.45;
-    overflow-x: auto;
-    white-space: pre;
   }
   @media (max-width: 720px) {
     .lan-password-form {

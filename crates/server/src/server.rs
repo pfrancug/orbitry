@@ -11,7 +11,6 @@ use axum::http::StatusCode;
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Json, Response};
 use axum::routing::{get, post};
-use crate::mcp;
 use axum::Router;
 use orbitry_core::{
     ahk_status, apply_port_overrides, attach_run_warnings, autostart_status, bridge_status,
@@ -43,10 +42,10 @@ use crate::ui;
 use crate::update::{is_dev_build, UpdateService, VersionInfo};
 
 #[derive(Clone)]
-pub(crate) struct Inventory {
-    pub(crate) groups: Vec<RepoGroup>,
+struct Inventory {
+    groups: Vec<RepoGroup>,
     projects: Vec<Project>,
-    pub(crate) scan: ScanStatus,
+    scan: ScanStatus,
     warnings: Vec<Warning>,
 }
 
@@ -56,23 +55,23 @@ struct NotifySeen {
     unhealthy: std::collections::HashSet<String>,
 }
 
-pub(crate) struct AppState {
-    pub(crate) config_path: PathBuf,
+struct AppState {
+    config_path: PathBuf,
     cache_path: PathBuf,
-    pub(crate) manager: Arc<ProcessManager>,
-    pub(crate) inventory: StdMutex<Inventory>,
+    manager: Arc<ProcessManager>,
+    inventory: StdMutex<Inventory>,
     scanning: AtomicBool,
     update: UpdateService,
     shutdown: Shutdown,
-    pub(crate) port: u16,
+    port: u16,
     /// True when this process bound 0.0.0.0 (LAN). Bind changes need a restart.
-    pub(crate) lan_bound: bool,
+    lan_bound: bool,
     auth: Arc<AuthState>,
-    pub(crate) metrics: MetricsHub,
+    metrics: MetricsHub,
     startup_autostart: AtomicBool,
     app_autostart: StdMutex<AppAutostartReport>,
     autostart_warnings: StdMutex<Vec<Warning>>,
-    pub(crate) models: Arc<StdMutex<ModelsInventory>>,
+    models: Arc<StdMutex<ModelsInventory>>,
     models_scanning: AtomicBool,
     models_cache_path: PathBuf,
     compose: Arc<StdMutex<Vec<ComposeProject>>>,
@@ -108,13 +107,6 @@ struct ConfigResponse {
     lan_bound: bool,
     /// True when saved LAN preference differs from the live bind — restart Orbitry.
     lan_restart_required: bool,
-    /// True when an MCP bearer token hash is stored (hash itself is never sent).
-    mcp_token_set: bool,
-    /// Loopback MCP endpoint for this process.
-    mcp_url: String,
-    /// Fresh MCP bearer token, only present right after generate/regenerate.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    mcp_token: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -257,7 +249,6 @@ async fn serve(
         .route("/api/auth/login", post(post_auth_login))
         .route("/api/auth/logout", post(post_auth_logout))
         .route("/api/auth/status", get(get_auth_status))
-        .route("/mcp", get(mcp::handle_mcp_get).post(mcp::handle_mcp))
         .fallback(ui::serve_ui)
         .layer(axum::middleware::from_fn_with_state(
             Arc::clone(&state),
@@ -383,7 +374,7 @@ async fn get_config(
     State(state): State<Arc<AppState>>,
 ) -> Result<Json<ConfigResponse>, (StatusCode, String)> {
     let config = load_config(&state.config_path).map_err(internal)?;
-    Ok(Json(config_response(&state, config, None)))
+    Ok(Json(config_response(&state, config)))
 }
 
 #[derive(Deserialize)]
@@ -430,15 +421,6 @@ struct ConfigBody {
     /// When true, clears the stored LAN password hash and turns LAN access off.
     #[serde(default)]
     clear_lan_password: Option<bool>,
-    /// Built-in MCP server toggle. Omitted keeps the saved value. Off by default.
-    #[serde(default)]
-    mcp_enabled: Option<bool>,
-    /// When true, generates a new MCP bearer token (returned once in the response).
-    #[serde(default)]
-    regenerate_mcp_token: Option<bool>,
-    /// When true, clears the stored MCP token hash.
-    #[serde(default)]
-    clear_mcp_token: Option<bool>,
 }
 
 async fn put_config(
@@ -475,11 +457,8 @@ async fn put_config(
         ahk_plugin: body.ahk_plugin.unwrap_or(existing.ahk_plugin),
         lan_access: body.lan_access.unwrap_or(existing.lan_access),
         lan_password_hash: existing.lan_password_hash.clone(),
-        mcp_enabled: body.mcp_enabled.unwrap_or(existing.mcp_enabled),
-        mcp_token_hash: existing.mcp_token_hash.clone(),
     };
     let mut invalidate_sessions = false;
-    let mut fresh_mcp_token: Option<String> = None;
     if body.clear_lan_password == Some(true) {
         config.lan_password_hash.clear();
         config.lan_access = false;
@@ -497,17 +476,6 @@ async fn put_config(
             StatusCode::BAD_REQUEST,
             "Set a LAN password before enabling LAN access.".into(),
         ));
-    }
-    if body.clear_mcp_token == Some(true) {
-        config.mcp_token_hash.clear();
-    }
-    let should_mint_mcp_token = body.regenerate_mcp_token == Some(true)
-        || (config.mcp_enabled && !config.mcp_token_set() && body.clear_mcp_token != Some(true));
-    if should_mint_mcp_token {
-        let token = crate::auth::random_token();
-        config.mcp_token_hash =
-            hash_password(&token).map_err(|err| (StatusCode::BAD_REQUEST, err))?;
-        fresh_mcp_token = Some(token);
     }
     config.normalize_autostart_apps();
     config.normalize_ignored_projects();
@@ -562,7 +530,7 @@ async fn put_config(
             .map_err(internal)?;
     }
 
-    Ok(Json(config_response(&state, config, fresh_mcp_token)))
+    Ok(Json(config_response(&state, config)))
 }
 
 async fn post_run(
@@ -1127,18 +1095,11 @@ async fn maybe_run_app_autostart(state: &AppState) {
     refresh_live_state(state).await;
 }
 
-fn config_response(
-    state: &AppState,
-    mut config: Config,
-    mcp_token: Option<String>,
-) -> ConfigResponse {
+fn config_response(state: &AppState, mut config: Config) -> ConfigResponse {
     let lan_password_set = config.lan_password_set();
-    let mcp_token_set = config.mcp_token_set();
     let lan_restart_required = config.lan_bind_enabled() != state.lan_bound;
-    let mcp_url = format!("http://127.0.0.1:{}/mcp", state.port);
-    // Never send password or MCP token hashes to the client.
+    // Never send the hash to the client.
     config.lan_password_hash.clear();
-    config.mcp_token_hash.clear();
     ConfigResponse {
         bridge_status: bridge_status(config.config_bridge),
         ahk_status: ahk_status(&config),
@@ -1151,9 +1112,6 @@ fn config_response(
         lan_urls: lan::lan_urls(state.port),
         lan_bound: state.lan_bound,
         lan_restart_required,
-        mcp_token_set,
-        mcp_url,
-        mcp_token,
         config,
     }
 }

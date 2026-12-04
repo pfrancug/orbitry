@@ -5,14 +5,6 @@ All notable changes to Orbitry are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [0.17.0] - 2026-12-04
-
-### Added
-
-- Built-in MCP server over Streamable HTTP at `/mcp` on the Orbitry port, with an optional `orbitry mcp` stdio proxy to the running instance. Off by default; enable under Settings → Plugins.
-- MCP auth: loopback needs no token; non-loopback clients (LAN) require a regenerable bearer token stored hashed. The dashboard session cookie never authorizes MCP.
-- MCP tools for projects, running apps, recently used, databases, models, logs, and redacted settings, plus start/stop/restart of detected scripts (same paths as the UI).
-
 ## [0.16.0] - 2026-12-04
 
 ### Added

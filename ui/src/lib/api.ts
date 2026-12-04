@@ -79,9 +79,6 @@ export function saveConfig(config: {
   lanAccess?: boolean;
   lanPassword?: string;
   clearLanPassword?: boolean;
-  mcpEnabled?: boolean;
-  regenerateMcpToken?: boolean;
-  clearMcpToken?: boolean;
 }): Promise<AppConfig> {
   return request("/api/config", {
     method: "PUT",

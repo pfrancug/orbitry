@@ -334,9 +334,6 @@ function withOverrides(next: {
   lanAccess?: boolean;
   lanPassword?: string;
   clearLanPassword?: boolean;
-  mcpEnabled?: boolean;
-  regenerateMcpToken?: boolean;
-  clearMcpToken?: boolean;
 }) {
   return {
     roots: next.roots,
@@ -357,11 +354,8 @@ function withOverrides(next: {
     modelsIncludeDocs: next.modelsIncludeDocs ?? dash.config?.modelsIncludeDocs ?? false,
     ahkPlugin: next.ahkPlugin ?? dash.config?.ahkPlugin ?? true,
     lanAccess: next.lanAccess ?? dash.config?.lanAccess ?? false,
-    mcpEnabled: next.mcpEnabled ?? dash.config?.mcpEnabled ?? false,
     ...(next.lanPassword != null ? { lanPassword: next.lanPassword } : {}),
     ...(next.clearLanPassword ? { clearLanPassword: true } : {}),
-    ...(next.regenerateMcpToken ? { regenerateMcpToken: true } : {}),
-    ...(next.clearMcpToken ? { clearMcpToken: true } : {}),
   };
 }
 
@@ -385,7 +379,6 @@ function applySavedConfig(
     modelsIncludeDocs?: boolean;
     ahkPlugin?: boolean;
     lanAccess?: boolean;
-    mcpEnabled?: boolean;
   },
   saved: AppConfig,
 ): AppConfig {
@@ -422,13 +415,6 @@ function applySavedConfig(
   ) {
     next = { ...next, lanAccess: payload.lanAccess };
   }
-  // mcpEnabled=false is omitted from the saved file; keep the value we wrote.
-  if (
-    payload.mcpEnabled != null &&
-    (!Object.prototype.hasOwnProperty.call(saved, "mcpEnabled") || saved.mcpEnabled == null)
-  ) {
-    next = { ...next, mcpEnabled: payload.mcpEnabled };
-  }
   return next;
 }
 
@@ -458,9 +444,6 @@ export async function persist(next: {
   lanAccess?: boolean;
   lanPassword?: string;
   clearLanPassword?: boolean;
-  mcpEnabled?: boolean;
-  regenerateMcpToken?: boolean;
-  clearMcpToken?: boolean;
 }) {
   dash.error = null;
   const refreshProjects = shouldRefreshProjects(next);
@@ -606,35 +589,6 @@ export async function clearLanPassword() {
     scriptPatterns: dash.config.scriptPatterns,
     clearLanPassword: true,
     lanAccess: false,
-  });
-}
-
-export async function setMcpEnabled(enabled: boolean) {
-  if (!dash.config) return;
-  await persist({
-    roots: dash.config.roots,
-    scriptPatterns: dash.config.scriptPatterns,
-    mcpEnabled: enabled,
-  });
-}
-
-export async function regenerateMcpToken() {
-  if (!dash.config) return;
-  await persist({
-    roots: dash.config.roots,
-    scriptPatterns: dash.config.scriptPatterns,
-    mcpEnabled: dash.config.mcpEnabled ?? false,
-    regenerateMcpToken: true,
-  });
-}
-
-export async function clearMcpToken() {
-  if (!dash.config) return;
-  await persist({
-    roots: dash.config.roots,
-    scriptPatterns: dash.config.scriptPatterns,
-    mcpEnabled: dash.config.mcpEnabled ?? false,
-    clearMcpToken: true,
   });
 }
 

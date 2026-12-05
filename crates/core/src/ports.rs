@@ -637,8 +637,11 @@ fn collect_env_ports(dir: &Path, ports: &mut Vec<PortInfo>) {
     for name in NAMES {
         let path = dir.join(name);
         if let Ok(text) = fs::read_to_string(&path) {
-            for port in ports_from_env(&text) {
-                merge_ports(ports, PortInfo::new(port, PortSource::Env));
+            for (label, port) in ports_from_env(&text) {
+                merge_ports(
+                    ports,
+                    PortInfo::named(port, PortSource::Env, Some(label)),
+                );
             }
         }
     }
@@ -847,7 +850,7 @@ fn is_port_env_key(key: &str) -> bool {
         .any(|candidate| key.eq_ignore_ascii_case(candidate))
 }
 
-fn ports_from_env(text: &str) -> Vec<u16> {
+fn ports_from_env(text: &str) -> Vec<(String, u16)> {
     let mut ports = Vec::new();
     for raw in text.lines() {
         let line = raw.trim();
@@ -860,11 +863,31 @@ fn ports_from_env(text: &str) -> Vec<u16> {
         let key = key.trim().trim_start_matches("export ").trim();
         if is_port_env_key(key) {
             if let Some(port) = parse_port_token(value.trim().trim_matches(['\'', '"'])) {
-                ports.push(port);
+                ports.push((label_from_port_env_key(key), port));
             }
         }
     }
     ports
+}
+
+/// Human label for an env-sourced port. Never empty — every port needs a name.
+fn label_from_port_env_key(key: &str) -> String {
+    let upper = key.trim().to_ascii_uppercase();
+    match upper.as_str() {
+        "PORT" | "APP_PORT" | "SERVER_PORT" | "HOST_PORT" | "HTTP_PORT" => "server".into(),
+        "API_PORT" | "BACKEND_PORT" => "api".into(),
+        "FRONTEND_PORT" => "web".into(),
+        "VITE_PORT" | "VITE_DEV_SERVER_PORT" | "NUXT_PORT" | "ASTRO_PORT" => "dev".into(),
+        _ => {
+            if let Some(prefix) = upper.strip_suffix("_PORT") {
+                let label = prefix.trim_matches('_').to_ascii_lowercase().replace('_', "-");
+                if !label.is_empty() {
+                    return label;
+                }
+            }
+            "server".into()
+        }
+    }
 }
 
 fn ports_from_flags(command: &str) -> Vec<u16> {

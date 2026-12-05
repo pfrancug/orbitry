@@ -671,6 +671,8 @@ a { text-decoration: none; }
   border-radius: var(--radius);
   overflow: hidden;
 }
+/* Open cards must not clip the expanded app/script list or menus. */
+.project.open,
 .project:hover,
 .project:focus-within {
   overflow: visible;
@@ -760,8 +762,13 @@ a { text-decoration: none; }
   opacity: 1;
 }
 .reveal-inner {
+  /* Clip only while collapsed so the 0fr→1fr height animation stays smooth. */
   overflow: hidden;
   min-height: 0;
+}
+.reveal.open > .reveal-inner {
+  /* Once open, let the row grow and show menus/lists past the card edge. */
+  overflow: visible;
 }
 
 .app-list {

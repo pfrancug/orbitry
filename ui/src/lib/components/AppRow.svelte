@@ -46,20 +46,43 @@
   });
   let menuOpen = $state(false);
   let menuRoot = $state<HTMLDivElement | undefined>(undefined);
+  let caretBtn = $state<HTMLButtonElement | undefined>(undefined);
+  let menuPos = $state({ top: 0, left: 0 });
+
+  function placeMenu() {
+    if (!caretBtn) return;
+    const rect = caretBtn.getBoundingClientRect();
+    const width = 192;
+    const pad = 8;
+    let left = rect.right - width;
+    if (left < pad) left = pad;
+    if (left + width > window.innerWidth - pad) {
+      left = Math.max(pad, window.innerWidth - pad - width);
+    }
+    menuPos = { top: rect.bottom + 4, left };
+  }
 
   $effect(() => {
     if (!menuOpen) return;
+    placeMenu();
     const onPointer = (event: PointerEvent) => {
-      if (menuRoot && !menuRoot.contains(event.target as Node)) menuOpen = false;
+      const target = event.target as Node;
+      if (menuRoot?.contains(target) || caretBtn?.contains(target)) return;
+      menuOpen = false;
     };
     const onKey = (event: KeyboardEvent) => {
       if (event.key === "Escape") menuOpen = false;
     };
+    const onReposition = () => placeMenu();
     document.addEventListener("pointerdown", onPointer);
     document.addEventListener("keydown", onKey);
+    window.addEventListener("resize", onReposition);
+    window.addEventListener("scroll", onReposition, true);
     return () => {
       document.removeEventListener("pointerdown", onPointer);
       document.removeEventListener("keydown", onKey);
+      window.removeEventListener("resize", onReposition);
+      window.removeEventListener("scroll", onReposition, true);
     };
   });
 </script>
@@ -130,31 +153,38 @@
       <span class="muted">{t("script.noScripts")}</span>
     {:else if activeScript}
       <div class="script-split" bind:this={menuRoot}>
-        <button
-          class="chip mini script-main scope-{activeScript.scope}"
-          class:running={Boolean(run)}
-          class:pending
-          type="button"
-          aria-pressed={Boolean(run)}
-          disabled={pending || Boolean(blocked)}
+        <!-- Wrapper keeps the disabled reason visible: some browsers skip title on disabled buttons. -->
+        <span
+          class="script-tip"
           title={blocked ?? warned ?? (run ? `${t("script.stop")} ${scriptLabel(activeScript)}` : `${t("script.start")} ${scriptLabel(activeScript)}`)}
-          onclick={(event) => {
-            event.stopPropagation();
-            toggleScript(part.id, activeScript.name, dash.groups);
-          }}
         >
-          {#if run}
-            <span class="pulse" aria-hidden="true"></span>
-          {:else}
-            <span class="play-icon" aria-hidden="true"></span>
-          {/if}
-          {scriptLabel(activeScript)}
-        </button>
+          <button
+            class="chip mini script-main scope-{activeScript.scope}"
+            class:running={Boolean(run)}
+            class:pending
+            type="button"
+            aria-pressed={Boolean(run)}
+            disabled={pending || Boolean(blocked)}
+            title={blocked ?? warned ?? (run ? `${t("script.stop")} ${scriptLabel(activeScript)}` : `${t("script.start")} ${scriptLabel(activeScript)}`)}
+            onclick={(event) => {
+              event.stopPropagation();
+              toggleScript(part.id, activeScript.name, dash.groups);
+            }}
+          >
+            {#if run}
+              <span class="pulse" aria-hidden="true"></span>
+            {:else}
+              <span class="play-icon" aria-hidden="true"></span>
+            {/if}
+            {scriptLabel(activeScript)}
+          </button>
+        </span>
         {#if scripts.length > 1}
           <button
             class="chip mini script-caret"
             class:open={menuOpen}
             type="button"
+            bind:this={caretBtn}
             aria-haspopup="menu"
             aria-expanded={menuOpen}
             title={t("script.more")}
@@ -162,40 +192,48 @@
             onclick={(event) => {
               event.stopPropagation();
               menuOpen = !menuOpen;
+              if (!menuOpen) return;
+              queueMicrotask(placeMenu);
             }}
           >
             <span class="caret" aria-hidden="true"></span>
           </button>
           {#if menuOpen}
-            <div class="script-menu" role="menu">
+            <div
+              class="script-menu"
+              role="menu"
+              style={`top:${menuPos.top}px;left:${menuPos.left}px`}
+            >
               {#each scripts as script (scriptEachKey(script))}
                 {@const itemRun = runningFor(part.id, script.name)}
                 {@const itemPending = isPending(part.id, script.name)}
                 {@const itemBlocked = !itemRun ? startBlockReason(part.id, script.name) : null}
-                <button
-                  type="button"
-                  role="menuitem"
-                  class:running={Boolean(itemRun)}
-                  disabled={itemPending || Boolean(itemBlocked)}
-                  title={itemBlocked ?? script.command}
-                  onclick={(event) => {
-                    event.stopPropagation();
-                    menuOpen = false;
-                    toggleScript(part.id, script.name, dash.groups);
-                  }}
-                >
-                  <span>{scriptLabel(script)}</span>
-                  {#if itemBlocked && script.source === "ahk"}
-                    <em class="blocked">{itemBlocked}</em>
-                  {:else if script.source === "ahk"}
-                    <em>{script.sourceName || "AHK"}</em>
-                  {:else if scriptSourceDiffers(script)}
-                    <em>{t("script.viaRoot", { name: script.sourceName || t("script.workspace") })}</em>
-                  {/if}
-                  {#if itemRun}
-                    <span class="muted">{t("script.stop")}</span>
-                  {/if}
-                </button>
+                <span class="script-tip" title={itemBlocked ?? script.command}>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    class:running={Boolean(itemRun)}
+                    disabled={itemPending || Boolean(itemBlocked)}
+                    title={itemBlocked ?? script.command}
+                    onclick={(event) => {
+                      event.stopPropagation();
+                      menuOpen = false;
+                      toggleScript(part.id, script.name, dash.groups);
+                    }}
+                  >
+                    <span>{scriptLabel(script)}</span>
+                    {#if itemBlocked}
+                      <em class="blocked">{itemBlocked}</em>
+                    {:else if script.source === "ahk"}
+                      <em>{script.sourceName || "AHK"}</em>
+                    {:else if scriptSourceDiffers(script)}
+                      <em>{t("script.viaRoot", { name: script.sourceName || t("script.workspace") })}</em>
+                    {/if}
+                    {#if itemRun}
+                      <span class="muted">{t("script.stop")}</span>
+                    {/if}
+                  </button>
+                </span>
               {/each}
             </div>
           {/if}
@@ -210,6 +248,11 @@
     position: relative;
     display: inline-flex;
     align-items: stretch;
+  }
+  .script-tip {
+    display: inline-flex;
+    align-items: stretch;
+    min-width: 0;
   }
   .script-main {
     border-top-right-radius: 0;
@@ -233,10 +276,8 @@
     border-color: currentColor transparent transparent transparent;
   }
   .script-menu {
-    position: absolute;
-    top: calc(100% + 4px);
-    right: 0;
-    z-index: 40;
+    position: fixed;
+    z-index: 1200;
     min-width: 12rem;
     max-width: 18rem;
     padding: 4px;
@@ -246,6 +287,9 @@
     box-shadow: var(--shadow);
     display: flex;
     flex-direction: column;
+  }
+  .script-menu .script-tip {
+    width: 100%;
   }
   .script-menu button {
     display: flex;

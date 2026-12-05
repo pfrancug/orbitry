@@ -5,6 +5,15 @@ All notable changes to Orbitry are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.16.1] - 2026-12-05
+
+### Fixed
+
+- Plain Node `start` scripts (for example `node server.js`) are no longer treated as framework previews, so Run stays available when there is no build output. The build gate now applies only to real preview commands when the project has a build step.
+- Disabled Run controls always expose a reason (tooltip and details panel hint), instead of a silent grey button.
+- Env-sourced ports get a label derived from the variable name (for example `PORT` → `server`).
+- Expanding a project on the Projects tab no longer clips the script list under the card border; the row grows with the open animation and script menus escape the card overflow.
+
 ## [0.16.0] - 2026-12-04
 
 ### Added

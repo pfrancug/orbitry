@@ -258,19 +258,21 @@
                 >
                   <Icon name="logs" />
                 </button>
-                <button
-                  class="icon-btn ghost"
-                  type="button"
-                  title={t("overview.restart")}
-                  aria-label={t("overview.restart")}
-                  disabled={pending || Boolean(startBlockReason(run.partId, run.script))}
-                  onclick={(event) => {
-                    event.stopPropagation();
-                    restartScript(run.partId, run.script, dash.groups);
-                  }}
-                >
-                  <Icon name="restart" />
-                </button>
+                <span title={startBlockReason(run.partId, run.script) ?? t("overview.restart")}>
+                  <button
+                    class="icon-btn ghost"
+                    type="button"
+                    title={startBlockReason(run.partId, run.script) ?? t("overview.restart")}
+                    aria-label={t("overview.restart")}
+                    disabled={pending || Boolean(startBlockReason(run.partId, run.script))}
+                    onclick={(event) => {
+                      event.stopPropagation();
+                      restartScript(run.partId, run.script, dash.groups);
+                    }}
+                  >
+                    <Icon name="restart" />
+                  </button>
+                </span>
                 <button
                   class="icon-btn ghost danger"
                   type="button"

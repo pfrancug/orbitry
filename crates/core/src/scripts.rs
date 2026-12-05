@@ -117,7 +117,11 @@ pub fn detect_scripts(
 ) -> Vec<DetectedScript> {
     let mut detected = Vec::new();
     for (name, command) in scripts {
-        let (kind, custom_scope) = match_script(name, custom).unwrap_or((ScriptKind::Other, None));
+        let (matched_kind, custom_scope) =
+            match_script(name, custom).unwrap_or((ScriptKind::Other, None));
+        // Name patterns map bare `start` to preview (for `next start` and friends).
+        // Plain `node server.js` / similar is a live server, not a build preview.
+        let kind = refine_script_kind(name, command, matched_kind, custom_scope.is_some());
         let scope =
             custom_scope.unwrap_or_else(|| classify_scope(name, package_dir, dep_names));
         detected.push(DetectedScript {
@@ -134,6 +138,62 @@ pub fn detect_scripts(
         });
     }
     detected
+}
+
+/// Reclassify name-matched preview scripts that are really live servers.
+/// Custom patterns are left alone so Settings overrides stay authoritative.
+fn refine_script_kind(
+    name: &str,
+    command: &str,
+    kind: ScriptKind,
+    from_custom: bool,
+) -> ScriptKind {
+    if from_custom || kind != ScriptKind::Preview {
+        return kind;
+    }
+    let lower_name = name.to_ascii_lowercase();
+    if lower_name == "preview" || lower_name.starts_with("preview:") || lower_name.starts_with("preview-")
+    {
+        return ScriptKind::Preview;
+    }
+    if is_framework_preview_command(command) {
+        ScriptKind::Preview
+    } else {
+        // `start` / `start:*` that is not a framework preview → treat as dev/serve.
+        ScriptKind::Dev
+    }
+}
+
+fn is_framework_preview_command(command: &str) -> bool {
+    let c = command.to_ascii_lowercase();
+    let tokens = split_command_tokens(&c);
+    if tokens.iter().any(|t| *t == "vite") && tokens.iter().any(|t| *t == "preview") {
+        return true;
+    }
+    if tokens.iter().any(|t| *t == "astro") && tokens.iter().any(|t| *t == "preview") {
+        return true;
+    }
+    if tokens.iter().any(|t| *t == "next") && tokens.iter().any(|t| *t == "start") {
+        return true;
+    }
+    if tokens.iter().any(|t| *t == "nuxt") && tokens.iter().any(|t| *t == "start") {
+        return true;
+    }
+    if tokens.iter().any(|t| *t == "remix-serve" || t.ends_with("/remix-serve")) {
+        return true;
+    }
+    c.contains("vite preview")
+        || c.contains("astro preview")
+        || c.contains("next start")
+        || c.contains("nuxt start")
+        || c.contains("remix-serve")
+}
+
+fn split_command_tokens(command: &str) -> Vec<&str> {
+    command
+        .split(|ch: char| ch.is_whitespace() || matches!(ch, '&' | '|' | ';' | '='))
+        .filter(|part| !part.is_empty())
+        .collect()
 }
 
 fn match_script(name: &str, custom: &[ScriptPattern]) -> Option<(ScriptKind, Option<ScriptScope>)> {

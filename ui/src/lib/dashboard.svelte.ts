@@ -193,7 +193,7 @@ export function startBlockReason(partId?: string, script?: string): string | nul
   if (partId && script) {
     const part = findPart(partId, dash.groups);
     const selected = part?.scripts?.find((item) => item.name === script);
-    if (selected?.kind === "preview" && part && !part.build?.built) {
+    if (selected && part && previewRequiresBuild(part, selected) && !part.build?.built) {
       return t("build.previewBlocked");
     }
     if (selected?.source === "ahk") {
@@ -219,10 +219,52 @@ export function startWarnReason(partId?: string, script?: string): string | null
   if (!partId || !script) return null;
   const part = findPart(partId, dash.groups);
   const selected = part?.scripts?.find((item) => item.name === script);
-  if (selected?.kind === "preview" && part?.build?.built && part.build.stale) {
+  if (
+    selected &&
+    part &&
+    previewRequiresBuild(part, selected) &&
+    part.build?.built &&
+    part.build.stale
+  ) {
     return t("build.previewStale");
   }
   return null;
+}
+
+const FRAMEWORKS_WITH_BUILD = new Set([
+  "vite",
+  "next",
+  "nuxt",
+  "astro",
+  "sveltekit",
+  "remix",
+  "angular",
+  "gatsby",
+  "webpack",
+]);
+
+/** Preview scripts that serve a prior build — not plain `node server.js` starts. */
+function isFrameworkPreviewScript(script: { name?: string; command?: string; kind?: string }): boolean {
+  if (script.kind !== "preview") return false;
+  const name = (script.name ?? "").toLowerCase();
+  if (name === "preview" || name.startsWith("preview:") || name.startsWith("preview-")) return true;
+  const cmd = (script.command ?? "").toLowerCase();
+  return /(?:^|[\s&|;])(?:vite\s+preview|next\s+start|nuxt(?:\s+|-)start|astro\s+preview|remix-serve)\b/.test(
+    cmd,
+  );
+}
+
+function previewRequiresBuild(
+  part: { scripts?: { kind?: string }[]; framework?: string | null; build?: { dir?: string | null } | null },
+  script: { name?: string; command?: string; kind?: string },
+): boolean {
+  if (!isFrameworkPreviewScript(script)) return false;
+  const hasBuildScript = (part.scripts ?? []).some((item) => item.kind === "build");
+  const hasBuildConcept =
+    hasBuildScript ||
+    Boolean(part.build?.dir) ||
+    (part.framework != null && FRAMEWORKS_WITH_BUILD.has(String(part.framework).toLowerCase()));
+  return hasBuildConcept;
 }
 
 export function groupMarker(projectId: string): "new" | "changed" | "removed" | null {

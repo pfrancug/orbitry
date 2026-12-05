@@ -179,17 +179,17 @@ export function portLabel(item: PortInfo, part?: ProjectPart | null, script?: st
     case "config":
       return "config";
     case "env":
-      return "env";
+      return "server";
     case "flag":
-      return "flag";
+      return "server";
     case "bridge":
       return "config";
     case "log":
-      return "log";
+      return "server";
     case "process":
-      return "process";
+      return "server";
     default:
-      return item.source || "port";
+      return item.source || "server";
   }
 }
 

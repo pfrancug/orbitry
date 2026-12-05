@@ -58,18 +58,20 @@
             <td><span class="badge quiet">{item.script}</span></td>
             <td class="muted">{t("overview.ago", { time: formatUptime(item.at, now) })}</td>
             <td class="row-actions">
-              <button
-                class="icon-btn ghost"
-                type="button"
-                title={startBlockReason(item.partId, item.script) ?? `${t("script.start")} ${item.script}`}
-                disabled={isPending(item.partId, item.script) || Boolean(startBlockReason(item.partId, item.script))}
-                onclick={(event) => {
-                  event.stopPropagation();
-                  startScript(item.partId, item.script, dash.groups);
-                }}
-              >
-                <Icon name="play" size={12} />
-              </button>
+              <span title={startBlockReason(item.partId, item.script) ?? `${t("script.start")} ${item.script}`}>
+                <button
+                  class="icon-btn ghost"
+                  type="button"
+                  title={startBlockReason(item.partId, item.script) ?? `${t("script.start")} ${item.script}`}
+                  disabled={isPending(item.partId, item.script) || Boolean(startBlockReason(item.partId, item.script))}
+                  onclick={(event) => {
+                    event.stopPropagation();
+                    startScript(item.partId, item.script, dash.groups);
+                  }}
+                >
+                  <Icon name="play" size={12} />
+                </button>
+              </span>
               <button
                 class="icon-btn ghost"
                 type="button"

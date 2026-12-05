@@ -130,9 +130,6 @@
         ? t("script.viaRoot", { name: selectedScript.sourceName || t("script.workspace") })
         : null,
   );
-  const ahkBlockedHint = $derived(
-    selectedScript?.source === "ahk" && startBlocked ? startBlocked : null,
-  );
   const os = $derived(desktopOs());
   const explorerLabel = $derived(
     os === "windows" ? t("panel.explorer.windows") : os === "mac" ? t("panel.explorer.mac") : t("panel.explorer.linux"),
@@ -310,9 +307,9 @@
                 {/if}
               </div>
             {/if}
-            {#if ahkBlockedHint}
-              <p class="hint">{ahkBlockedHint}</p>
-            {:else if startWarned && !startBlocked}
+            {#if startBlocked}
+              <p class="hint">{startBlocked}</p>
+            {:else if startWarned}
               <p class="hint">{startWarned}</p>
             {/if}
             <div class="panel-actions">
@@ -325,25 +322,29 @@
                 >
                   <Icon name="stop" size={12} /> {t("script.stop")}
                 </button>
-                <button
-                  class="btn"
-                  type="button"
-                  disabled={pending || Boolean(startBlocked)}
-                  title={startBlocked ?? t("script.restart")}
-                  onclick={() => scriptName && restartScript(part.id, scriptName, dash.groups)}
-                >
-                  <Icon name="restart" size={14} /> {t("script.restart")}
-                </button>
+                <span title={startBlocked ?? t("script.restart")}>
+                  <button
+                    class="btn"
+                    type="button"
+                    disabled={pending || Boolean(startBlocked)}
+                    title={startBlocked ?? t("script.restart")}
+                    onclick={() => scriptName && restartScript(part.id, scriptName, dash.groups)}
+                  >
+                    <Icon name="restart" size={14} /> {t("script.restart")}
+                  </button>
+                </span>
               {:else}
-                <button
-                  class="btn primary"
-                  type="button"
-                  disabled={pending || !scriptName || Boolean(startBlocked)}
-                  title={startBlocked ?? t("script.start")}
-                  onclick={() => scriptName && startScript(part.id, scriptName, dash.groups)}
-                >
-                  <Icon name="play" size={12} /> {t("script.start")}
-                </button>
+                <span title={startBlocked ?? t("script.start")}>
+                  <button
+                    class="btn primary"
+                    type="button"
+                    disabled={pending || !scriptName || Boolean(startBlocked)}
+                    title={startBlocked ?? t("script.start")}
+                    onclick={() => scriptName && startScript(part.id, scriptName, dash.groups)}
+                  >
+                    <Icon name="play" size={12} /> {t("script.start")}
+                  </button>
+                </span>
               {/if}
             </div>
           {/if}

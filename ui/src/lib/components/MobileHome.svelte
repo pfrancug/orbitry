@@ -86,15 +86,17 @@
               <strong>{runLabel(item.partId, item.partName)}</strong>
               <span class="badge quiet">{item.script}</span>
             </div>
-            <button
-              class="btn primary"
-              type="button"
-              disabled={isPending(item.partId, item.script) || Boolean(startBlockReason(item.partId, item.script))}
-              title={startBlockReason(item.partId, item.script) ?? t("script.start")}
-              onclick={() => startScript(item.partId, item.script, dash.groups)}
-            >
-              {t("script.start")}
-            </button>
+            <span title={startBlockReason(item.partId, item.script) ?? t("script.start")}>
+              <button
+                class="btn primary"
+                type="button"
+                disabled={isPending(item.partId, item.script) || Boolean(startBlockReason(item.partId, item.script))}
+                title={startBlockReason(item.partId, item.script) ?? t("script.start")}
+                onclick={() => startScript(item.partId, item.script, dash.groups)}
+              >
+                {t("script.start")}
+              </button>
+            </span>
           </li>
         {/each}
       </ul>

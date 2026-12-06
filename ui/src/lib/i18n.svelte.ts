@@ -23,10 +23,12 @@ export function detectLocale(): Locale {
 export function initLocale() {
   migrateClientStorage();
   i18n.locale = detectLocale();
+  document.documentElement.lang = i18n.locale;
 }
 
 export function setLocale(locale: Locale) {
   i18n.locale = locale;
+  document.documentElement.lang = i18n.locale;
   try {
     localStorage.setItem(STORAGE_KEY, locale);
   } catch {

@@ -311,6 +311,33 @@ pub fn kill_process_tree_force(pid: u32) -> Result<(), String> {
     }
 }
 
+/// Re-check the stored process start time immediately before killing.
+/// Returns an error (and kills nothing) when the start time is unknown
+/// or no longer matches the PID, e.g. after PID reuse.
+fn check_pid_still_same(pid: u32, process_start: Option<u64>) -> Result<(), String> {
+    let Some(start) = process_start else {
+        return Err(format!(
+            "refusing to kill pid {pid}: process start time unknown"
+        ));
+    };
+    if !crate::metrics::pid_still_same(pid, start) {
+        return Err(format!(
+            "refusing to kill pid {pid}: process start time does not match stored start"
+        ));
+    }
+    Ok(())
+}
+
+pub fn kill_process_tree_checked(pid: u32, process_start: Option<u64>) -> Result<(), String> {
+    check_pid_still_same(pid, process_start)?;
+    kill_process_tree(pid)
+}
+
+pub fn kill_process_tree_force_checked(pid: u32, process_start: Option<u64>) -> Result<(), String> {
+    check_pid_still_same(pid, process_start)?;
+    kill_process_tree_force(pid)
+}
+
 #[cfg(windows)]
 use std::os::windows::process::CommandExt as _;
 

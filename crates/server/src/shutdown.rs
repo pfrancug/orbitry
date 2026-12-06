@@ -43,21 +43,12 @@ impl Shutdown {
         }
     }
 
-    /// Backward-compatible alias for an explicit quit.
-    pub fn request(&self) {
-        self.request_quit();
-    }
-
     pub fn is_requested(&self) -> bool {
         self.reason.load(Ordering::SeqCst) != NONE
     }
 
     pub fn stops_apps(&self) -> bool {
         self.reason.load(Ordering::SeqCst) == QUIT
-    }
-
-    pub fn is_update(&self) -> bool {
-        self.reason.load(Ordering::SeqCst) == UPDATE
     }
 
     pub async fn wait(&self) {

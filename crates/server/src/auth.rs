@@ -149,6 +149,7 @@ pub fn hash_password(password: &str) -> Result<String, String> {
 }
 
 pub fn verify_password(password: &str, hash: &str) -> bool {
+    let password = password.trim();
     let Ok(parsed) = PasswordHash::new(hash) else {
         return false;
     };

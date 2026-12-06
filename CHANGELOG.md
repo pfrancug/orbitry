@@ -5,6 +5,21 @@ All notable changes to Orbitry are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.16.2] - 2026-12-06
+
+### Fixed
+
+- Saved autostart entries load again: the serialized `AutostartApp` field now matches the reader (`partId` is written, legacy `part_id` is still accepted), so configs saved with autostart entries are no longer rejected.
+- Login password verification trims consistently with how passwords are hashed, so passwords set at registration can be used to log in.
+- Docker service names from requests are validated before use (no leading dash or command metacharacters).
+- Stopping a managed process now re-checks its stored start time immediately before killing, so a reused PID cannot be terminated by mistake.
+- The document language now follows the selected locale, collapsed projects are no longer keyboard-focusable, and the script menu flips up and caps its height at the viewport bottom.
+- The Projects page no longer shows an app count.
+
+### Changed
+
+- Removed unused code: Rust log/shutdown helpers, the unused ActionMenu component, and unused formatting helpers.
+
 ## [0.16.1] - 2026-12-05
 
 ### Fixed

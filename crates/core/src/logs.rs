@@ -1,7 +1,7 @@
 //! Log-file layout, size limits, rotation, and cleanup for detached runs.
 
 use std::fs::{self, File, OpenOptions};
-use std::io::{self, BufRead, BufReader, Write};
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
@@ -81,17 +81,6 @@ pub fn write_log_limit(limit_mb: u32) -> io::Result<()> {
     fs::write(path, format!("{bytes}\n"))
 }
 
-pub fn read_file_cap_bytes(fallback: u64) -> u64 {
-    let Ok(data) = fs::read_to_string(log_limit_path()) else {
-        return fallback;
-    };
-    data.trim()
-        .parse::<u64>()
-        .ok()
-        .filter(|value| *value > 0)
-        .unwrap_or(fallback)
-}
-
 pub fn open_append(path: &Path) -> io::Result<File> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
@@ -142,30 +131,9 @@ fn rotated_sibling(path: &Path) -> PathBuf {
     }
 }
 
-pub fn read_last_lines(paths: &[&Path], cap: usize) -> Vec<String> {
-    // bool is_system is decided by the caller; here we just return text lines in order.
-    let mut lines = Vec::new();
-    for path in paths {
-        if !path.exists() {
-            continue;
-        }
-        if let Ok(file) = File::open(path) {
-            let reader = BufReader::new(file);
-            for line in reader.lines().map_while(Result::ok) {
-                lines.push(line);
-            }
-        }
-    }
-    if lines.len() > cap {
-        lines = lines.split_off(lines.len() - cap);
-    }
-    lines
-}
-
 #[derive(Debug, Clone)]
 pub struct LogFileInfo {
     pub run_id: String,
-    pub path: PathBuf,
     pub len: u64,
     pub modified: Option<SystemTime>,
     pub running: bool,
@@ -189,7 +157,6 @@ pub fn collect_log_files(running_ids: &[String]) -> Vec<LogFileInfo> {
         files.push(LogFileInfo {
             running: running_ids.iter().any(|id| id == &run_id),
             run_id,
-            path,
             len: meta.as_ref().map(|m| m.len()).unwrap_or(0),
             modified: meta.and_then(|m| m.modified().ok()),
         });

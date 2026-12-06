@@ -31,3 +31,6 @@ ehthumbs.db
 
 # SvelteKit
 .svelte-kit/
+
+# Agent-internal working files (local only, never shipped)
+.agents/

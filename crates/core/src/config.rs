@@ -136,6 +136,7 @@ fn default_log_limit_mb() -> u32 {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AutostartApp {
+    #[serde(rename = "partId")]
     pub part_id: String,
     pub script: String,
 }
@@ -150,7 +151,7 @@ impl<'de> Deserialize<'de> for AutostartApp {
         enum Raw {
             Legacy(String),
             Entry {
-                #[serde(alias = "part_id")]
+                #[serde(rename = "partId", alias = "part_id")]
                 part_id: String,
                 #[serde(default)]
                 script: String,

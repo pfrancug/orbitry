@@ -58,7 +58,6 @@
         Verifying projects…
       {:else}
         {visible.length}{visible.length === dash.groups.length ? "" : ` of ${dash.groups.length}`} projects
-        · {dash.groups.reduce((sum, group) => sum + (group.parts ?? []).length, 0)} apps
         {#if running > 0}· {running} running{/if}
       {/if}
     </p>

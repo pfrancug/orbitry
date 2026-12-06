@@ -29,8 +29,8 @@ use std::os::windows::process::CommandExt;
 
 use crate::process::{
     ahk_command, ahk_command_label, detect_package_manager, install_command, install_command_label,
-    kill_process_tree, kill_process_tree_force, now_ms, run_command_label, script_command, LogLine,
-    LogStream, Run, RunEvent, RunStatus,
+    kill_process_tree_checked, kill_process_tree_force_checked, now_ms, run_command_label,
+    script_command, LogLine, LogStream, Run, RunEvent, RunStatus,
 };
 
 pub const LOG_BUFFER_CAP: usize = 2000;
@@ -359,7 +359,7 @@ impl ProcessManager {
     }
 
     pub async fn stop(&self, id: &str) -> Result<Run, String> {
-        let pid = {
+        let (pid, process_start) = {
             let mut inner = self.inner.lock().await;
             let rec = inner
                 .runs
@@ -370,10 +370,12 @@ impl ProcessManager {
             }
             rec.stop_requested = true;
             rec.push_system("stopping...");
-            rec.info.pid
+            (rec.info.pid, rec.info.process_start)
         };
         if let Some(pid) = pid {
-            let _ = kill_process_tree(pid);
+            // Re-checks the stored start time immediately before killing;
+            // kills nothing when it is unknown or no longer matches.
+            let _ = kill_process_tree_checked(pid, process_start);
         }
 
         let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
@@ -391,7 +393,7 @@ impl ProcessManager {
             }
             if tokio::time::Instant::now() >= deadline {
                 if let Some(pid) = pid {
-                    let _ = kill_process_tree_force(pid);
+                    let _ = kill_process_tree_force_checked(pid, process_start);
                 }
                 tokio::time::sleep(Duration::from_millis(800)).await;
                 self.finish(id, None).await;

@@ -39,7 +39,8 @@ pub use ahk::{ahk_status, AhkInterpreter, AhkStatus};
 pub use bridge::{bridge_status, export_cache, BridgeCacheEntry, BridgeStatus};
 pub use docker::{
     compose_file_in, compose_logs, parse_compose_services, refresh_compose, run_compose_action,
-    static_compose_projects, ComposeAction, ComposeProject, ComposeService,
+    static_compose_projects, validate_compose_service, ComposeAction, ComposeProject,
+    ComposeService,
 };
 pub use config::{
     canonical, config_path, default_kind_patterns, display_path, instance_path, load_config,

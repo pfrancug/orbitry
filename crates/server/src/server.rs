@@ -20,6 +20,7 @@ use orbitry_core::{
     prune_autostart_apps, refresh_compose, resolve_autostart_script, run_app_autostart,
     run_compose_action, compose_logs, save_config, save_models_cache, save_scan_cache, scan,
     scan_cache_path, scan_models_with_sink, set_autostart_enabled, static_compose_projects,
+    validate_compose_service,
     AhkStatus, AppAutostartReport, AutostartApp, AutostartStatus, BridgeStatus, ComposeAction,
     ComposeProject, Config, ConfigBridgeMode, ListeningSnapshot, MetricsHub, MetricsSnapshot,
     ModelsInventory, ModelsScanState, OpenInTargets, PortOverride, ProcessManager, Project,
@@ -1460,6 +1461,9 @@ async fn post_docker(
     State(state): State<Arc<AppState>>,
     Json(body): Json<DockerBody>,
 ) -> Result<Json<Vec<ComposeProject>>, (StatusCode, String)> {
+    if let Some(service) = body.service.as_deref() {
+        validate_compose_service(service).map_err(|err| (StatusCode::BAD_REQUEST, err))?;
+    }
     let project = compose_snapshot(&state)
         .into_iter()
         .find(|item| item.project_id == body.project_id)
@@ -1475,6 +1479,9 @@ async fn get_docker_logs(
     State(state): State<Arc<AppState>>,
     axum::extract::Query(query): axum::extract::Query<DockerLogQuery>,
 ) -> Result<Json<DockerLogs>, (StatusCode, String)> {
+    if let Some(service) = query.service.as_deref() {
+        validate_compose_service(service).map_err(|err| (StatusCode::BAD_REQUEST, err))?;
+    }
     let project = compose_snapshot(&state)
         .into_iter()
         .find(|item| item.project_id == query.project_id)

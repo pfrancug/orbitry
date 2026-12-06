@@ -765,10 +765,14 @@ a { text-decoration: none; }
   /* Clip only while collapsed so the 0fr→1fr height animation stays smooth. */
   overflow: hidden;
   min-height: 0;
+  visibility: hidden;
+  transition: visibility 0s linear 200ms;
 }
 .reveal.open > .reveal-inner {
   /* Once open, let the row grow and show menus/lists past the card edge. */
   overflow: visible;
+  visibility: visible;
+  transition: visibility 0s linear 0ms;
 }
 
 .app-list {
@@ -1801,6 +1805,7 @@ button.chip.pending { opacity: 0.7; }
 
 @media (prefers-reduced-motion: reduce) {
   .reveal,
+  .reveal-inner,
   .chevron,
   .alert-pill .chevron,
   .warning-group-toggle .chevron,

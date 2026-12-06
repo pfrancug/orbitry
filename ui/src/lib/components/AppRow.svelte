@@ -47,19 +47,36 @@
   let menuOpen = $state(false);
   let menuRoot = $state<HTMLDivElement | undefined>(undefined);
   let caretBtn = $state<HTMLButtonElement | undefined>(undefined);
-  let menuPos = $state({ top: 0, left: 0 });
+  let menuPos = $state({ top: 0, left: 0, maxHeight: undefined as number | undefined });
 
   function placeMenu() {
     if (!caretBtn) return;
     const rect = caretBtn.getBoundingClientRect();
     const width = 192;
     const pad = 8;
+    const gap = 4;
     let left = rect.right - width;
     if (left < pad) left = pad;
     if (left + width > window.innerWidth - pad) {
       left = Math.max(pad, window.innerWidth - pad - width);
     }
-    menuPos = { top: rect.bottom + 4, left };
+    const menu = menuRoot?.querySelector<HTMLElement>(".script-menu");
+    const menuHeight = menu?.scrollHeight ?? scripts.length * 36 + 10;
+    const spaceBelow = Math.max(0, window.innerHeight - pad - (rect.bottom + gap));
+    const spaceAbove = Math.max(0, rect.top - gap - pad);
+    let top = rect.bottom + gap;
+    let maxHeight: number | undefined;
+    if (menuHeight > spaceBelow && menuHeight <= spaceAbove) {
+      top = rect.top - gap - menuHeight;
+    } else if (menuHeight > spaceBelow && menuHeight > spaceAbove) {
+      if (spaceAbove > spaceBelow) {
+        maxHeight = spaceAbove;
+        top = rect.top - gap - maxHeight;
+      } else {
+        maxHeight = spaceBelow;
+      }
+    }
+    menuPos = { top, left, maxHeight };
   }
 
   $effect(() => {
@@ -202,7 +219,7 @@
             <div
               class="script-menu"
               role="menu"
-              style={`top:${menuPos.top}px;left:${menuPos.left}px`}
+              style={`top:${menuPos.top}px;left:${menuPos.left}px${menuPos.maxHeight !== undefined ? `;max-height:${menuPos.maxHeight}px` : ""}`}
             >
               {#each scripts as script (scriptEachKey(script))}
                 {@const itemRun = runningFor(part.id, script.name)}
@@ -287,6 +304,7 @@
     box-shadow: var(--shadow);
     display: flex;
     flex-direction: column;
+    overflow-y: auto;
   }
   .script-menu .script-tip {
     width: 100%;

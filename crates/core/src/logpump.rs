@@ -6,11 +6,11 @@
 use std::fs;
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Command;
 use std::time::{Duration, Instant};
 
 use crate::config::config_path;
-use crate::logs::{file_cap_bytes, open_append, rotate_log, write_log_limit, DEFAULT_LOG_LIMIT_MB};
+use crate::logs::{file_cap_bytes, open_append, rotate_log, DEFAULT_LOG_LIMIT_MB};
 
 const COPY_NAME: &str = if cfg!(windows) { "logpump.exe" } else { "logpump" };
 
@@ -143,27 +143,6 @@ pub fn ensure_logpump_exe() -> io::Result<PathBuf> {
     } else {
         Ok(src)
     }
-}
-
-pub fn spawn_logpump(log_path: &Path, file_cap: u64) -> io::Result<std::process::Child> {
-    let _ = write_log_limit(DEFAULT_LOG_LIMIT_MB);
-    let exe = ensure_logpump_exe()?;
-    let limit = crate::logs::log_limit_path();
-    let mut cmd = Command::new(exe);
-    cmd.args([
-        "--internal-log-pump",
-        "--log",
-        &log_path.to_string_lossy(),
-        "--limit-file",
-        &limit.to_string_lossy(),
-        "--file-cap",
-        &file_cap.to_string(),
-    ])
-    .stdin(Stdio::piped())
-    .stdout(Stdio::null())
-    .stderr(Stdio::null());
-    apply_detach_flags(&mut cmd);
-    cmd.spawn()
 }
 
 pub fn apply_detach_flags(cmd: &mut Command) {

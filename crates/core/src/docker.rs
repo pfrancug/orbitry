@@ -195,11 +195,35 @@ pub async fn refresh_compose(projects: &mut [ComposeProject]) {
     }
 }
 
+/// Reject service names that are empty, start with `-` (option injection),
+/// or contain anything other than letters, digits, dot, underscore, and dash.
+pub fn validate_compose_service(service: &str) -> Result<(), String> {
+    if service.is_empty() {
+        return Err("docker service name must not be empty".into());
+    }
+    if service.starts_with('-') {
+        return Err("docker service name must not start with '-'".into());
+    }
+    if !service
+        .chars()
+        .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '.' | '_' | '-'))
+    {
+        return Err(
+            "docker service name may only contain letters, digits, dot, underscore, and dash"
+                .into(),
+        );
+    }
+    Ok(())
+}
+
 pub async fn run_compose_action(
     project: &ComposeProject,
     action: ComposeAction,
     service: Option<&str>,
 ) -> Result<String, String> {
+    if let Some(service) = service {
+        validate_compose_service(service)?;
+    }
     let command = detect_docker_cli().await?;
     let mut args = compose_args(&command, project);
     match action {
@@ -216,9 +240,8 @@ pub async fn run_compose_action(
         ComposeAction::Restart => args.push("restart".into()),
     }
     if let Some(service) = service {
-        if !service.is_empty() {
-            args.push(service.to_string());
-        }
+        validate_compose_service(service)?;
+        args.push(service.to_string());
     }
     run_docker(&command, &args, ACTION_TIMEOUT).await
 }
@@ -227,6 +250,9 @@ pub async fn compose_logs(
     project: &ComposeProject,
     service: Option<&str>,
 ) -> Result<String, String> {
+    if let Some(service) = service {
+        validate_compose_service(service)?;
+    }
     let command = detect_docker_cli().await?;
     let mut args = compose_args(&command, project);
     args.extend([
@@ -237,9 +263,8 @@ pub async fn compose_logs(
         LOG_TAIL.to_string(),
     ]);
     if let Some(service) = service {
-        if !service.is_empty() {
-            args.push(service.to_string());
-        }
+        validate_compose_service(service)?;
+        args.push(service.to_string());
     }
     run_docker(&command, &args, LOG_TIMEOUT).await
 }

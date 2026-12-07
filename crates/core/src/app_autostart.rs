@@ -98,18 +98,21 @@ impl AppAutostartReport {
     }
 }
 
-/// First dev script, else first preview script. Only run-kind scripts
-/// (dev/preview) are eligible: build/other scripts are never picked as the
-/// autostart default. Returns `None` when the part has no run-kind script.
+/// First dev script, else first preview script, else first plugin-marked
+/// script. Build and generic other scripts are never picked as the autostart
+/// default; blocked scripts are never eligible (see
+/// `DetectedScript::is_autostart_eligible`). Returns `None` when the part has
+/// no autostart-eligible script.
 pub fn default_autostart_script(part: &ProjectPart) -> Option<&DetectedScript> {
     part.scripts
         .iter()
-        .find(|script| matches!(script.kind, ScriptKind::Dev))
+        .find(|script| script.kind == ScriptKind::Dev && script.is_autostart_eligible())
         .or_else(|| {
             part.scripts
                 .iter()
-                .find(|script| matches!(script.kind, ScriptKind::Preview))
+                .find(|script| script.kind == ScriptKind::Preview && script.is_autostart_eligible())
         })
+        .or_else(|| part.scripts.iter().find(|script| script.is_autostart_eligible()))
 }
 
 enum ScriptResolution<'a> {
@@ -134,7 +137,7 @@ fn resolve_script<'a>(part: &'a ProjectPart, script_name: &str) -> ScriptResolut
     if let Some(script) = part
         .scripts
         .iter()
-        .find(|script| script.name == wanted && script.kind.is_run_kind())
+        .find(|script| script.name == wanted && script.is_autostart_eligible())
     {
         return ScriptResolution::Resolved(script);
     }
@@ -146,8 +149,9 @@ fn resolve_script<'a>(part: &'a ProjectPart, script_name: &str) -> ScriptResolut
 }
 
 /// Resolve the script named in an autostart entry, or the historical default when
-/// the stored script is empty (legacy bare ids). Only run-kind scripts
-/// (dev/preview) resolve; build/other scripts return `None`.
+/// the stored script is empty (legacy bare ids). Only autostart-eligible
+/// scripts resolve: run kinds (dev/preview) plus plugin-marked `Other`
+/// scripts; build/generic-other/blocked scripts return `None`.
 pub fn resolve_autostart_script<'a>(
     part: &'a ProjectPart,
     script_name: &str,
@@ -165,7 +169,7 @@ pub fn resolve_autostart_script<'a>(
 /// an empty inventory is handled by the caller before resolving).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AutostartEntryResolution {
-    /// Canonical entry: scanned part id + run-kind script name.
+    /// Canonical entry: scanned part id + autostart-eligible script name.
     Resolved(AutostartApp),
     /// Part id not present in the scanned groups.
     MissingPart,
@@ -173,9 +177,10 @@ pub enum AutostartEntryResolution {
     NoRunnableScripts { part_name: String },
     /// Named script is not present on the part.
     ScriptNotFound { script: String, part_name: String },
-    /// Named script exists but its kind is not a run kind.
+    /// Named script exists but is not autostart-eligible (build, generic
+    /// other, or blocked).
     ScriptNotRunKind { script: String, part_name: String },
-    /// Empty script field and the part has scripts, but none of run kind.
+    /// Empty script field and the part has scripts, but none autostart-eligible.
     NoRunKindScript { part_name: String },
 }
 
@@ -217,9 +222,9 @@ pub fn resolve_autostart_entries(
         .collect()
 }
 
-/// Drop autostart entries for parts with no runnable (run-kind) scripts, fill
+/// Drop autostart entries for parts with no autostart-eligible scripts, fill
 /// empty script fields with the default pick, and drop entries whose script
-/// is gone or is not a run kind. Entries for parts missing from the scan are
+/// is gone or is not autostart-eligible. Entries for parts missing from the scan are
 /// kept as-is. Returns true when the list changed.
 pub fn prune_autostart_apps(config: &mut Config, groups: &[RepoGroup]) -> bool {
     let before = config.autostart_apps.clone();

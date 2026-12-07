@@ -65,6 +65,8 @@ export type DetectedScript = {
   ahkVersion?: string | null;
   /** Why this script cannot be started. Present from 0.14.1. */
   blockedReason?: string | null;
+  /** Generic autostart marker set by a plugin at registration (see `plugins/`). */
+  autostartEligible?: boolean | null;
 };
 
 export type GitInfo = {

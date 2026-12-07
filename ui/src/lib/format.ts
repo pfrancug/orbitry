@@ -393,32 +393,47 @@ export function isRunKind(kind: DetectedScript["kind"] | null | undefined): bool
   return kind === "dev" || kind === "preview";
 }
 
+/**
+ * Autostart eligibility: run kinds (dev/preview), plus `other` scripts a
+ * plugin marked autostart-eligible at registration (`autostartEligible`, see
+ * `plugins/`). Build and generic `other` scripts stay ineligible, and a
+ * blocked script is never picked. Mirrors `DetectedScript::is_autostart_eligible`
+ * in the backend.
+ */
+export function isAutostartEligible(script: DetectedScript | null | undefined): boolean {
+  if (!script || script.blockedReason?.trim()) return false;
+  return isRunKind(script.kind) || (script.kind === "other" && script.autostartEligible === true);
+}
+
 export function runScripts(part: ProjectPart | null | undefined): DetectedScript[] {
   return allScripts(part).filter((script) => isRunKind(script.kind));
 }
 
 /**
- * Scripts eligible for autostart: run kinds only (dev/preview), mirroring the
- * backend resolver (`ScriptKind::is_run_kind` — `Dev | Preview` — in
- * crates/core/src/config.rs and `resolve_script` /
- * `default_autostart_script` in crates/core/src/app_autostart.rs). Manual
- * launching is unaffected: run buttons and the script menu use
- * allScripts()/primaryScript() exactly as before.
+ * Scripts eligible for autostart: run kinds (dev/preview) plus plugin-marked
+ * `other` scripts, mirroring the backend resolver
+ * (`DetectedScript::is_autostart_eligible` in crates/core/src/scripts.rs and
+ * `resolve_script` / `default_autostart_script` in
+ * crates/core/src/app_autostart.rs). Build, generic `other`, and blocked
+ * scripts are excluded. Manual launching is unaffected: run buttons and the
+ * script menu use allScripts()/primaryScript() exactly as before.
  */
 export function runnableScripts(part: ProjectPart | null | undefined): DetectedScript[] {
-  return runScripts(part);
+  return allScripts(part).filter((script) => isAutostartEligible(script));
 }
 
 /**
  * Autostart default pick, mirroring the backend `default_autostart_script`:
- * first dev script, else first preview script, else null when the part has
- * no run-kind script. There is no fallback to the first script of any kind.
+ * first dev script, else first preview script, else first plugin-marked
+ * script, else null when the part has no autostart-eligible script. There is
+ * no fallback to the first script of any kind.
  */
 export function defaultAutostartScript(part: ProjectPart | null | undefined): DetectedScript | null {
   const scripts = runnableScripts(part);
   return (
     scripts.find((script) => script.kind === "dev") ??
     scripts.find((script) => script.kind === "preview") ??
+    scripts.find((script) => script.kind === "other" && script.autostartEligible === true) ??
     null
   );
 }

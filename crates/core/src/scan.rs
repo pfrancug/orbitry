@@ -12,7 +12,7 @@ use crate::ai::detect_ai_dependencies;
 use crate::databases::{detect_databases, DatabaseInfo};
 use crate::git::{detect_git, GitInfo};
 use crate::ports::{apply_port_overrides, detect_static_ports, PortInfo};
-use crate::ahk::{ahk_active, detect_ahk_scripts, dir_has_ahk};
+use crate::ahk::{ahk_active, apply_autostart_markers, detect_ahk_scripts, dir_has_ahk};
 use crate::scripts::{detect_scripts, guess_js_framework, DetectedScript};
 use crate::swift::{self, is_swift_project};
 
@@ -521,6 +521,14 @@ fn inspect_project(dir: &Path, parent: Option<String>, config: &Config) -> Optio
         if has_js || has_rust || has_python || has_go || has_swift {
             kind = ProjectKind::Mixed;
         }
+    }
+
+    // Plugin registration: when the AutoHotkey plugin toggle is on, its
+    // classifier (plugins/ahk/) marks the scripts it recognizes with the
+    // generic autostart marker. When off, no marker is applied, so those
+    // scripts stay listed without autostart eligibility.
+    if config.ahk_plugin {
+        apply_autostart_markers(&mut scripts);
     }
 
     if has_swift {

@@ -14,8 +14,11 @@ pub enum ScriptKind {
 
 impl ScriptKind {
     /// Run kinds are the scripts that start the app (dev/preview). Build and
-    /// other scripts are listed so the user can run them manually, but they
-    /// are never eligible for autostart or as the default run action.
+    /// other scripts are listed so the user can run them manually, and are
+    /// never eligible as the default run action. Autostart eligibility is
+    /// decided per script (`DetectedScript::is_autostart_eligible`): run
+    /// kinds, plus `Other` scripts a plugin marked autostart-eligible at
+    /// registration — never `Build`.
     pub fn is_run_kind(self) -> bool {
         matches!(self, Self::Dev | Self::Preview)
     }

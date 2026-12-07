@@ -1,0 +1,18 @@
+{
+  "id": "ahk",
+  "name": "AutoHotkey",
+  "toggle": "ahkPlugin",
+  "defaultEnabled": true,
+  "scriptTypes": [
+    {
+      "id": "autohotkey-script",
+      "kind": "other",
+      "source": "ahk",
+      "extensions": [".ahk"],
+      "commandEndsWith": ".ahk",
+      "commandContainsAll": ["autohotkey", ".ahk"],
+      "autostartEligible": true,
+      "discovery": "top-level-only"
+    }
+  ]
+}

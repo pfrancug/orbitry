@@ -35,12 +35,38 @@ pub struct DetectedScript {
     /// Required AutoHotkey major (`v1` / `v2`) when `source` is Ahk. Present from 0.14.1.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ahk_version: Option<String>,
-    /// Why this script cannot be started (e.g. required AHK major missing). Present from 0.14.1.
+    /// Why this script cannot be started. Present from 0.14.1.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub blocked_reason: Option<String>,
+    /// Generic autostart-eligibility marker set by a plugin at registration
+    /// time (see `plugins/`). Core and the UI only read this flag; they do
+    /// not know which plugin declared it. Default false so older payloads
+    /// and caches load unchanged.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub autostart_eligible: bool,
+}
+
+fn is_false(value: &bool) -> bool {
+    !*value
 }
 
 impl DetectedScript {
+    /// Autostart eligibility: run kinds (dev/preview), plus `Other` scripts a
+    /// plugin marked autostart-eligible at registration (`autostart_eligible`,
+    /// see `plugins/`). Build and generic `Other` scripts stay ineligible,
+    /// and a blocked script is never picked. Mirrored exactly by
+    /// `isAutostartEligible` in the UI.
+    pub fn is_autostart_eligible(&self) -> bool {
+        if self
+            .blocked_reason
+            .as_deref()
+            .is_some_and(|reason| !reason.trim().is_empty())
+        {
+            return false;
+        }
+        self.kind.is_run_kind() || (self.kind == ScriptKind::Other && self.autostart_eligible)
+    }
+
     pub fn display_label(&self) -> String {
         if let Some(label) = &self.label {
             if !label.is_empty() {
@@ -135,6 +161,7 @@ pub fn detect_scripts(
             label: None,
             ahk_version: None,
             blocked_reason: None,
+            autostart_eligible: false,
         });
     }
     detected

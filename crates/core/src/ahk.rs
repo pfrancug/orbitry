@@ -13,6 +13,15 @@ use crate::scripts::{DetectedScript, ScriptSource};
 use crate::ScriptKind;
 use crate::ScriptScope;
 
+include!("../../../plugins/ahk/classifier.rs");
+
+/// Plugin manifest (`plugins/ahk/plugin.json`), embedded at build time like
+/// the config-bridge plugin files in `bridge.rs`. It declares the toggle,
+/// the script type, and autostart eligibility; `classifier.rs` (included
+/// above) is the implementation that acts on it.
+#[allow(dead_code)]
+const PLUGIN_MANIFEST: &str = include_str!("../../../plugins/ahk/plugin.json");
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AhkStatus {
@@ -167,6 +176,7 @@ pub fn detect_ahk_scripts(dir: &Path, existing_names: &[String]) -> Vec<Detected
             label: None,
             ahk_version: Some(version.as_str().to_string()),
             blocked_reason,
+            autostart_eligible: false,
         });
     }
     out.sort_by(|a, b| a.name.to_ascii_lowercase().cmp(&b.name.to_ascii_lowercase()));

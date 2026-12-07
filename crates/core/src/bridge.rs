@@ -779,7 +779,7 @@ fn file_fingerprint(path: &Path) -> Option<String> {
         .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
         .map(|duration| duration.as_millis())
         .unwrap_or(0);
-    let bytes = fs::read(path).ok()?;
+    let bytes = crate::util::read_bytes_capped(path)?;
     let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
     for byte in &bytes {
         hash ^= u64::from(*byte);

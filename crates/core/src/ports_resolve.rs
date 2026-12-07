@@ -86,7 +86,7 @@ fn expand(
 }
 
 fn script_command(dir: &Path, script: Option<&str>) -> Option<String> {
-    let text = fs::read_to_string(dir.join("package.json")).ok()?;
+    let text = crate::util::read_text_capped(dir.join("package.json"))?;
     let value: Value = serde_json::from_str(&text).ok()?;
     let scripts = value.get("scripts")?.as_object()?;
     if let Some(name) = script {
@@ -346,7 +346,7 @@ fn expand_script_globs(patterns: &[String], scripts: &std::collections::BTreeMap
 
 fn package_script_map(dir: &Path) -> std::collections::BTreeMap<String, String> {
     let mut map = std::collections::BTreeMap::new();
-    let Ok(text) = fs::read_to_string(dir.join("package.json")) else {
+    let Some(text) = crate::util::read_text_capped(dir.join("package.json")) else {
         return map;
     };
     let Ok(value) = serde_json::from_str::<Value>(&text) else {
@@ -368,7 +368,7 @@ fn workspace_root(dir: &Path) -> &Path {
         {
             return folder;
         }
-        if let Ok(text) = fs::read_to_string(folder.join("package.json")) {
+        if let Some(text) = crate::util::read_text_capped(folder.join("package.json")) {
             if let Ok(value) = serde_json::from_str::<Value>(&text) {
                 if value.get("workspaces").is_some() {
                     return folder;
@@ -381,7 +381,7 @@ fn workspace_root(dir: &Path) -> &Path {
 
 fn workspace_packages(root: &Path) -> Vec<(String, PathBuf)> {
     let mut patterns: Vec<String> = Vec::new();
-    if let Ok(text) = fs::read_to_string(root.join("package.json")) {
+    if let Some(text) = crate::util::read_text_capped(root.join("package.json")) {
         if let Ok(value) = serde_json::from_str::<Value>(&text) {
             match value.get("workspaces") {
                 Some(Value::Array(items)) => {
@@ -397,7 +397,7 @@ fn workspace_packages(root: &Path) -> Vec<(String, PathBuf)> {
         }
     }
     for name in ["pnpm-workspace.yaml", "pnpm-workspace.yml"] {
-        if let Ok(text) = fs::read_to_string(root.join(name)) {
+        if let Some(text) = crate::util::read_text_capped(root.join(name)) {
             for line in text.lines() {
                 let trimmed = line.trim();
                 if let Some(pattern) = trimmed.strip_prefix("- ") {
@@ -439,7 +439,7 @@ fn workspace_packages(root: &Path) -> Vec<(String, PathBuf)> {
 }
 
 fn package_name_and_path(dir: &Path) -> Option<(String, PathBuf)> {
-    let text = fs::read_to_string(dir.join("package.json")).ok()?;
+    let text = crate::util::read_text_capped(dir.join("package.json"))?;
     let value: Value = serde_json::from_str(&text).ok()?;
     let name = value
         .get("name")

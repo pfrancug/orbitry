@@ -10,6 +10,10 @@ use serde::{Deserialize, Serialize};
 use tokio::process::Command;
 use tokio::time::timeout;
 
+use crate::compose_parse::{
+    is_known_compose_field as is_compose_field, line_indent, looks_like_yaml_key as looks_like_service_key,
+    yaml_key as service_key,
+};
 use crate::config::display_path;
 use crate::error::{CoreError, CoreResult};
 use crate::group::RepoGroup;
@@ -90,7 +94,7 @@ pub fn parse_compose_services(text: &str) -> Vec<String> {
         if trimmed.is_empty() || trimmed.starts_with('#') {
             continue;
         }
-        let indent = raw.chars().take_while(|ch| *ch == ' ' || *ch == '\t').count();
+        let indent = line_indent(raw);
         if !in_services {
             if trimmed == "services:" || trimmed.starts_with("services:") {
                 in_services = true;
@@ -114,34 +118,6 @@ pub fn parse_compose_services(text: &str) -> Vec<String> {
     names
 }
 
-fn looks_like_service_key(trimmed: &str) -> bool {
-    let Some(key) = trimmed.split(':').next() else {
-        return false;
-    };
-    !key.is_empty() && !key.starts_with('-') && !key.contains(' ') && !key.contains('{')
-}
-
-fn is_compose_field(trimmed: &str) -> bool {
-    const FIELDS: &[&str] = &[
-        "image:", "build:", "command:", "ports:", "environment:", "env_file:", "volumes:",
-        "depends_on:", "restart:", "networks:", "network_mode:", "container_name:", "profiles:",
-        "healthcheck:", "labels:", "expose:", "stdin_open:", "tty:", "user:", "working_dir:",
-        "entrypoint:", "extra_hosts:", "cap_add:", "cap_drop:", "devices:", "deploy:", "logging:",
-        "secrets:", "configs:", "extends:", "pid:", "privileged:", "pull_policy:", "scale:",
-        "init:", "read_only:", "platform:", "runtime:", "sysctls:", "shm_size:", "hostname:",
-    ];
-    let lower = trimmed.to_ascii_lowercase();
-    FIELDS.iter().any(|field| lower.starts_with(field))
-}
-
-fn service_key(trimmed: &str) -> Option<String> {
-    let key = trimmed.split(':').next()?.trim();
-    if key.is_empty() || key.starts_with('&') || key.starts_with('*') {
-        return None;
-    }
-    Some(key.to_string())
-}
-
 pub fn static_compose_projects(groups: &[RepoGroup]) -> Vec<ComposeProject> {
     let mut out = Vec::new();
     for group in groups {
@@ -149,7 +125,7 @@ pub fn static_compose_projects(groups: &[RepoGroup]) -> Vec<ComposeProject> {
         let Some(file) = compose_file_in(&dir) else {
             continue;
         };
-        let text = std::fs::read_to_string(&file).unwrap_or_default();
+        let text = crate::util::read_text_capped(&file).unwrap_or_default();
         let names = parse_compose_services(&text);
         let services = names
             .into_iter()
@@ -182,7 +158,7 @@ pub async fn refresh_compose(projects: &mut [ComposeProject]) {
                 project.docker_command = Some(command.clone());
                 project.error = None;
                 if let Err(err) = fill_live_state(project, command).await {
-                    project.error = Some(err.to_string());
+                    project.error = Some(err.client_message());
                 }
             }
         }
@@ -190,7 +166,7 @@ pub async fn refresh_compose(projects: &mut [ComposeProject]) {
             for project in projects.iter_mut() {
                 project.docker_available = false;
                 project.docker_command = None;
-                project.error = Some(err.to_string());
+                project.error = Some(err.client_message());
             }
         }
     }
@@ -268,7 +244,10 @@ pub async fn compose_logs(
         validate_compose_service(service)?;
         args.push(service.to_string());
     }
-    run_docker(&command, &args, LOG_TIMEOUT).await
+    // Streamed straight to the dashboard: scrub secrets like other logs.
+    run_docker(&command, &args, LOG_TIMEOUT)
+        .await
+        .map(|text| crate::logs::redact_secrets(&text))
 }
 
 fn compose_args(command: &str, project: &ComposeProject) -> Vec<String> {

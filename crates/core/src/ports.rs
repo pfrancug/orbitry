@@ -6,7 +6,6 @@
 //! defaults, log lines, and the live PID tree.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::fs;
 use std::path::Path;
 use std::process::{Command, Stdio};
 
@@ -636,7 +635,7 @@ fn collect_env_ports(dir: &Path, ports: &mut Vec<PortInfo>) {
     // a bind port for every workspace app (libraries, frontends, extensions).
     for name in NAMES {
         let path = dir.join(name);
-        if let Ok(text) = fs::read_to_string(&path) {
+        if let Some(text) = crate::util::read_text_capped(&path) {
             for (label, port) in ports_from_env(&text) {
                 merge_ports(
                     ports,
@@ -670,7 +669,7 @@ fn collect_config_ports(dir: &Path, ports: &mut Vec<PortInfo>, script_filter: Op
     ];
     for name in NAMES {
         let path = dir.join(name);
-        if let Ok(raw) = fs::read_to_string(&path) {
+        if let Some(raw) = crate::util::read_text_capped(&path) {
             let text = if is_dev_script(script_filter) {
                 strip_preview_block(&raw)
             } else {
@@ -751,7 +750,7 @@ fn command_starts_server(command: &str) -> bool {
 }
 
 fn package_script_commands(dir: &Path, script_filter: Option<&str>) -> Option<Vec<String>> {
-    let text = fs::read_to_string(dir.join("package.json")).ok()?;
+    let text = crate::util::read_text_capped(dir.join("package.json"))?;
     let value: serde_json::Value = serde_json::from_str(&text).ok()?;
     let scripts = value.get("scripts")?.as_object()?;
     let commands = scripts
@@ -787,7 +786,7 @@ fn infer_framework(dir: &Path) -> Option<String> {
             return Some((*framework).to_string());
         }
     }
-    let pkg = fs::read_to_string(dir.join("package.json")).ok()?;
+    let pkg = crate::util::read_text_capped(dir.join("package.json"))?;
     let lower = pkg.to_ascii_lowercase();
     for (needle, framework) in [
         ("\"vite\"", "vite"),
@@ -1094,7 +1093,7 @@ fn collect_source_ports(dir: &Path, ports: &mut Vec<PortInfo>, env: &HashMap<Str
     ];
     let mut sources = Vec::new();
     for name in FILES {
-        if let Ok(text) = fs::read_to_string(dir.join(name)) {
+        if let Some(text) = crate::util::read_text_capped(dir.join(name)) {
             sources.push(text);
         }
     }
@@ -1113,7 +1112,7 @@ fn collect_source_ports(dir: &Path, ports: &mut Vec<PortInfo>, env: &HashMap<Str
                     continue;
                 }
                 for name in FILES {
-                    if let Ok(text) = fs::read_to_string(shared.join(name)) {
+                    if let Some(text) = crate::util::read_text_capped(shared.join(name)) {
                         for (port, source) in resolved_port_assignments(&text, env) {
                             merge_ports(ports, PortInfo::new(port, source));
                         }
@@ -1261,7 +1260,7 @@ fn env_port_bindings(dir: &Path, script_filter: Option<&str>) -> HashMap<String,
         ".env.dev",
     ];
     for name in NAMES {
-        if let Ok(text) = fs::read_to_string(dir.join(name)) {
+        if let Some(text) = crate::util::read_text_capped(dir.join(name)) {
             for (key, port) in bindings_from_env_text(&text) {
                 map.insert(key, port);
             }

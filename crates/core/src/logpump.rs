@@ -10,7 +10,7 @@ use std::process::Command;
 use std::time::{Duration, Instant};
 
 use crate::config::config_path;
-use crate::logs::{file_cap_bytes, open_append, rotate_log, DEFAULT_LOG_LIMIT_MB};
+use crate::logs::{file_cap_bytes, open_append, redact_secrets, rotate_log, DEFAULT_LOG_LIMIT_MB};
 
 const COPY_NAME: &str = if cfg!(windows) { "logpump.exe" } else { "logpump" };
 
@@ -64,9 +64,14 @@ pub fn run_log_pump(args: &[String]) -> i32 {
 fn pump_loop(log_path: &Path, limit_file: Option<&Path>, mut cap: u64) -> io::Result<()> {
     let stdin = io::stdin();
     let mut input = stdin.lock();
-    let mut file = open_append(log_path)?;
-    let mut written = file.metadata().map(|m| m.len()).unwrap_or(0);
+    let mut file = Some(open_append(log_path)?);
+    let mut written = file
+        .as_ref()
+        .and_then(|f| f.metadata().ok())
+        .map(|m| m.len())
+        .unwrap_or(0);
     let mut buf = [0u8; 16 * 1024];
+    let mut pending: Vec<u8> = Vec::new();
     let mut last_check = Instant::now();
     loop {
         let n = input.read(&mut buf)?;
@@ -85,16 +90,55 @@ fn pump_loop(log_path: &Path, limit_file: Option<&Path>, mut cap: u64) -> io::Re
             }
             last_check = Instant::now();
         }
-        if written > 0 && written.saturating_add(n as u64) > cap {
-            drop(file);
-            rotate_log(log_path)?;
-            file = open_append(log_path)?;
-            written = 0;
+        pending.extend_from_slice(&buf[..n]);
+        // Only complete lines are redacted and written, so a secret split
+        // across reads is still caught. A line with no newline for over
+        // 1 MiB is flushed as-is (redacted if valid UTF-8) to bound memory.
+        while let Some(pos) = pending.iter().rposition(|byte| *byte == b'\n') {
+            let chunk: Vec<u8> = pending.drain(..=pos).collect();
+            pump_write(&mut file, log_path, &chunk, &mut written, cap)?;
         }
-        file.write_all(&buf[..n])?;
-        written = written.saturating_add(n as u64);
+        if pending.len() >= 1024 * 1024 {
+            let chunk = std::mem::take(&mut pending);
+            pump_write(&mut file, log_path, &chunk, &mut written, cap)?;
+        }
     }
-    file.flush()?;
+    if !pending.is_empty() {
+        let chunk = std::mem::take(&mut pending);
+        pump_write(&mut file, log_path, &chunk, &mut written, cap)?;
+    }
+    if let Some(open_file) = file.as_mut() {
+        open_file.flush()?;
+    }
+    Ok(())
+}
+
+/// Write one chunk with secret redaction and the usual size rotation.
+/// Valid UTF-8 chunks are redacted; other bytes (binary log output) pass
+/// through unchanged, matching the previous raw-byte behavior.
+fn pump_write(
+    file: &mut Option<fs::File>,
+    log_path: &Path,
+    chunk: &[u8],
+    written: &mut u64,
+    cap: u64,
+) -> io::Result<()> {
+    let owned: Vec<u8> = match std::str::from_utf8(chunk) {
+        Ok(text) => redact_secrets(text).into_bytes(),
+        Err(_) => chunk.to_vec(),
+    };
+    if *written > 0 && written.saturating_add(owned.len() as u64) > cap {
+        // Close the handle first: renaming an open file fails on Windows.
+        drop(file.take());
+        rotate_log(log_path)?;
+        *file = Some(open_append(log_path)?);
+        *written = 0;
+    }
+    match file.as_mut() {
+        Some(open_file) => open_file.write_all(&owned)?,
+        None => return Err(io::Error::new(io::ErrorKind::BrokenPipe, "log file closed")),
+    }
+    *written = written.saturating_add(owned.len() as u64);
     Ok(())
 }
 

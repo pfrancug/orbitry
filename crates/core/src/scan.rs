@@ -634,7 +634,7 @@ fn folder_name(dir: &Path) -> String {
 }
 
 fn read_package(path: &Path) -> Option<PackageJson> {
-    let data = fs::read(path).ok()?;
+    let data = crate::util::read_bytes_capped(path)?;
     let data = crate::config::strip_bom(&data);
     serde_json::from_slice(data).ok()
 }
@@ -701,7 +701,7 @@ fn expand_glob(root: &Path, pattern: &str) -> Vec<PathBuf> {
 }
 
 fn read_cargo_package(dir: &Path) -> Option<(String, Option<String>)> {
-    let text = fs::read_to_string(dir.join("Cargo.toml")).ok()?;
+    let text = crate::util::read_text_capped(dir.join("Cargo.toml"))?;
     let value: toml::Value = text.parse().ok()?;
     // Workspace roots may not have [package]; prefer [package], else folder name.
     if let Some(package) = value.get("package") {
@@ -719,7 +719,7 @@ fn read_cargo_package(dir: &Path) -> Option<(String, Option<String>)> {
 }
 
 fn read_pyproject(dir: &Path) -> Option<(String, Option<String>)> {
-    let text = fs::read_to_string(dir.join("pyproject.toml")).ok()?;
+    let text = crate::util::read_text_capped(dir.join("pyproject.toml"))?;
     let value: toml::Value = text.parse().ok()?;
     if let Some(project) = value.get("project") {
         let name = project
@@ -749,7 +749,7 @@ fn read_pyproject(dir: &Path) -> Option<(String, Option<String>)> {
 }
 
 fn read_go_module(dir: &Path) -> Option<String> {
-    let text = fs::read_to_string(dir.join("go.mod")).ok()?;
+    let text = crate::util::read_text_capped(dir.join("go.mod"))?;
     for line in text.lines() {
         let line = line.trim();
         if let Some(module) = line.strip_prefix("module ") {

@@ -23,7 +23,7 @@ pub fn swift_framework(dir: &Path) -> &'static str {
 
 /// Cheap name from Package.swift `name: "…"`.
 pub fn read_package_swift_name(dir: &Path) -> Option<String> {
-    let text = fs::read_to_string(dir.join("Package.swift")).ok()?;
+    let text = crate::util::read_text_capped(dir.join("Package.swift"))?;
     for line in text.lines().take(80) {
         let trimmed = line.trim();
         let Some(rest) = trimmed
@@ -45,11 +45,11 @@ pub fn read_package_swift_name(dir: &Path) -> Option<String> {
 /// Dependency / URL tokens from Package.swift and XcodeGen `packages:`.
 pub fn read_swift_dep_tokens(dir: &Path) -> Vec<String> {
     let mut tokens = Vec::new();
-    if let Ok(text) = fs::read_to_string(dir.join("Package.swift")) {
+    if let Some(text) = crate::util::read_text_capped(dir.join("Package.swift")) {
         collect_swift_package_tokens(&text, &mut tokens);
     }
     if is_xcodegen_spec(&dir.join("project.yml")) {
-        if let Ok(text) = fs::read_to_string(dir.join("project.yml")) {
+        if let Some(text) = crate::util::read_text_capped(dir.join("project.yml")) {
             collect_xcodegen_package_tokens(&text, &mut tokens);
         }
     }
@@ -80,7 +80,7 @@ pub fn is_xcodegen_spec(path: &Path) -> bool {
     if !path.is_file() {
         return false;
     }
-    let Ok(text) = fs::read_to_string(path) else {
+    let Some(text) = crate::util::read_text_capped(path) else {
         return false;
     };
     let mut has_name = false;

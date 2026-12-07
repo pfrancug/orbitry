@@ -17,9 +17,9 @@ use crate::logpump::apply_detach_flags;
 #[cfg(windows)]
 use crate::logpump::{detach_creation_flags, detach_creation_flags_no_breakaway};
 use crate::logs::{
-    append_line, atomic_write, cleanup_logs, ensure_logs_dir, file_cap_bytes, run_log_path,
-    run_log_rotated_path, run_system_log_path, runs_path, write_log_limit, FinishedLog,
-    DEFAULT_LOG_LIMIT_MB,
+    append_line, atomic_write, cleanup_logs, ensure_logs_dir, file_cap_bytes, redact_secrets,
+    run_log_path, run_log_rotated_path, run_system_log_path, runs_path, write_log_limit,
+    FinishedLog, DEFAULT_LOG_LIMIT_MB,
 };
 use crate::metrics::{pid_still_same, process_start_time, RunPidIndex};
 use crate::ahk::{parse_requires, resolve_interpreter, AhkVersion};
@@ -802,6 +802,9 @@ impl ProcessManager {
 
 impl RunRecord {
     fn push(&mut self, stream: LogStream, text: String) {
+        // Single chokepoint for the in-memory buffer, the broadcast stream,
+        // and the persisted system log below.
+        let text = redact_secrets(&text);
         if stream == LogStream::System {
             let path = run_system_log_path(&self.info.id);
             let _ = append_line(&path, &text);
@@ -853,7 +856,9 @@ fn load_log_history(rec: &mut RunRecord) {
         if let Ok(data) = std::fs::read_to_string(&path) {
             for line in data.lines() {
                 if !line.is_empty() {
-                    lines.push((0, stream, line.to_string()));
+                    // Files written before pump-side redaction (and system
+                    // logs) are scrubbed again when loaded into the buffer.
+                    lines.push((0, stream, redact_secrets(line)));
                 }
             }
         }

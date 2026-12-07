@@ -88,10 +88,323 @@ pub fn open_append(path: &Path) -> io::Result<File> {
     OpenOptions::new().create(true).append(true).open(path)
 }
 
+/// Placeholder replacing a redacted secret value in logs.
+const REDACTED: &str = "[REDACTED]";
+
+/// Conservative secret redaction for log text, applied at every log
+/// write/stream chokepoint (`append_line`, the detached log pump,
+/// `RunRecord::push`, history loading, Compose log output, update log).
+///
+/// Pattern set (deliberately narrow, no regex dependency):
+/// - URL userinfo with a password (`scheme://user:pass@host`),
+/// - `key=value` / `key: value` pairs whose key (lowercased) contains a
+///   sensitive substring (`password`, `passwd`, `pwd`, `secret`, `token`,
+///   `apikey`/`api_key`/`api-key`, `access_key`/`accesskey`, `private_key`,
+///   `client_secret`, `credential`, `cookie`, `authorization`,
+///   `auth_key`/`authkey`, `session_key`/`sessionkey`) — for
+///   `Authorization` the whole `Bearer <token>`/`Basic <token>` value,
+/// - standalone `Bearer <token>` values,
+/// - well-known token shapes (`sk-…`, `ghp_…`/`gho_…`/`github_pat_…`,
+///   `AKIA…`, `AIza…`, `xox[bpasr]-…`, JWT `eyJ….….…`).
+///
+/// Prose mentions without a separator (e.g. `the password is …`) are not
+/// covered. Non-secret log text is passed through unchanged.
+pub fn redact_secrets(text: &str) -> String {
+    let text = redact_url_userinfo(text);
+    let text = redact_key_values(&text);
+    redact_known_tokens(&text)
+}
+
+fn apply_spans(text: &str, mut spans: Vec<(usize, usize)>) -> String {
+    if spans.is_empty() {
+        return text.to_string();
+    }
+    spans.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| b.1.cmp(&a.1)));
+    let mut out = String::with_capacity(text.len());
+    let mut last = 0;
+    let mut covered_end = 0;
+    for (start, end) in spans {
+        if start < covered_end || end <= start {
+            continue;
+        }
+        out.push_str(&text[last..start]);
+        out.push_str(REDACTED);
+        last = end;
+        covered_end = end;
+    }
+    out.push_str(&text[last..]);
+    out
+}
+
+fn is_value_end(byte: u8) -> bool {
+    byte.is_ascii_whitespace()
+        || matches!(
+            byte,
+            b',' | b';' | b')' | b']' | b'}' | b'"' | b'\'' | b'`' | b'&'
+        )
+}
+
+fn value_end(bytes: &[u8], start: usize) -> usize {
+    let mut end = start;
+    while end < bytes.len() && !is_value_end(bytes[end]) {
+        end += 1;
+    }
+    end
+}
+
+fn redact_url_userinfo(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let mut spans = Vec::new();
+    let mut i = 0;
+    while i + 2 < bytes.len() {
+        if bytes[i] == b':' && bytes[i + 1] == b'/' && bytes[i + 2] == b'/' {
+            let start = i + 3;
+            let mut end = start;
+            while end < bytes.len()
+                && !matches!(bytes[end], b'/' | b'?' | b'#' | b'@' | b'"' | b'\'' | b'<' | b'>')
+                && !bytes[end].is_ascii_whitespace()
+            {
+                end += 1;
+            }
+            if end < bytes.len()
+                && bytes[end] == b'@'
+                && end > start
+                && text[start..end].contains(':')
+            {
+                spans.push((start, end));
+            }
+            i = end.max(i + 3);
+        } else {
+            i += 1;
+        }
+    }
+    apply_spans(text, spans)
+}
+
+fn is_sensitive_key(key_lower: &str) -> bool {
+    const NEEDLES: &[&str] = &[
+        "password",
+        "passwd",
+        "pwd",
+        "secret",
+        "token",
+        "apikey",
+        "api_key",
+        "api-key",
+        "access_key",
+        "accesskey",
+        "private_key",
+        "privatekey",
+        "client_secret",
+        "credential",
+        "cookie",
+        "authorization",
+        "auth_key",
+        "authkey",
+        "session_key",
+        "sessionkey",
+    ];
+    NEEDLES.iter().any(|needle| key_lower.contains(needle))
+}
+
+fn redact_key_values(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let mut spans = Vec::new();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] != b'=' && bytes[i] != b':' {
+            i += 1;
+            continue;
+        }
+        // Key token immediately before the separator (spaces allowed).
+        let mut key_end = i;
+        while key_end > 0 && matches!(bytes[key_end - 1], b' ' | b'\t') {
+            key_end -= 1;
+        }
+        let mut key_start = key_end;
+        while key_start > 0
+            && (bytes[key_start - 1].is_ascii_alphanumeric()
+                || matches!(bytes[key_start - 1], b'-' | b'_'))
+        {
+            key_start -= 1;
+        }
+        if key_start == key_end {
+            i += 1;
+            continue;
+        }
+        let key = text[key_start..key_end].to_ascii_lowercase();
+        if !is_sensitive_key(&key) {
+            i += 1;
+            continue;
+        }
+        let mut value_start = i + 1;
+        while value_start < bytes.len() && matches!(bytes[value_start], b' ' | b'\t') {
+            value_start += 1;
+        }
+        let mut opening_quote: Option<u8> = None;
+        if value_start < bytes.len()
+            && matches!(bytes[value_start], b'"' | b'\'' | b'`')
+        {
+            opening_quote = Some(bytes[value_start]);
+            value_start += 1;
+        }
+        if text[value_start..].starts_with(REDACTED) || value_start >= bytes.len() {
+            i = value_start.max(i + 1);
+            continue;
+        }
+        let mut end = value_end(bytes, value_start);
+        if key.contains("authorization") {
+            let first = &text[value_start..end];
+            let is_scheme = ["bearer", "basic", "digest", "token", "apikey", "api-key"]
+                .iter()
+                .any(|scheme| first.eq_ignore_ascii_case(scheme));
+            if is_scheme {
+                let mut second = end;
+                while second < bytes.len() && matches!(bytes[second], b' ' | b'\t') {
+                    second += 1;
+                }
+                let second_end = value_end(bytes, second);
+                if second_end > second {
+                    end = second_end;
+                }
+            }
+        }
+        if key.contains("cookie") {
+            // A cookie header carries several name=value pairs; redact
+            // through the closing quote or to end-of-line, not just the
+            // first pair.
+            end = match opening_quote {
+                Some(quote) => bytes[value_start..]
+                    .iter()
+                    .position(|byte| *byte == quote)
+                    .map(|pos| value_start + pos)
+                    .unwrap_or(bytes.len()),
+                None => {
+                    let mut stop = bytes[value_start..]
+                        .iter()
+                        .position(|byte| *byte == b'\n')
+                        .map(|pos| value_start + pos)
+                        .unwrap_or(bytes.len());
+                    while stop > value_start && bytes[stop - 1] == b'\r' {
+                        stop -= 1;
+                    }
+                    stop
+                }
+            };
+        }
+        if end > value_start {
+            spans.push((value_start, end));
+            i = end;
+        } else {
+            i += 1;
+        }
+    }
+    apply_spans(text, spans)
+}
+
+fn find_ascii_ci(bytes: &[u8], needle: &[u8], from: usize) -> Option<usize> {
+    if needle.is_empty() || bytes.len() < needle.len() {
+        return None;
+    }
+    (from..=bytes.len() - needle.len())
+        .find(|&start| bytes[start..start + needle.len()].eq_ignore_ascii_case(needle))
+}
+
+fn at_token_boundary(bytes: &[u8], start: usize) -> bool {
+    start == 0
+        || !(bytes[start - 1].is_ascii_alphanumeric()
+            || matches!(bytes[start - 1], b'-' | b'_' | b'/'))
+}
+
+fn redact_known_tokens(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let mut spans: Vec<(usize, usize)> = Vec::new();
+
+    // Standalone Bearer tokens.
+    let mut from = 0;
+    while let Some(at) = find_ascii_ci(bytes, b"bearer", from) {
+        from = at + b"bearer".len();
+        if !at_token_boundary(bytes, at) {
+            continue;
+        }
+        let mut start = from;
+        while start < bytes.len() && matches!(bytes[start], b' ' | b'\t') {
+            start += 1;
+        }
+        let end = value_end(bytes, start);
+        if end.saturating_sub(start) >= 8 {
+            spans.push((start, end));
+        }
+    }
+
+    // Well-known token prefixes.
+    const PREFIXES: &[&str] = &[
+        "github_pat_",
+        "ghp_",
+        "gho_",
+        "ghu_",
+        "ghs_",
+        "ghr_",
+        "sk-",
+        "AKIA",
+        "AIza",
+        "xoxb-",
+        "xoxp-",
+        "xoxa-",
+        "xoxr-",
+    ];
+    for prefix in PREFIXES {
+        let mut from = 0;
+        while let Some(rel) = text[from..].find(prefix) {
+            let start = from + rel;
+            from = start + prefix.len();
+            if !at_token_boundary(bytes, start) {
+                continue;
+            }
+            let mut end = start;
+            while end < bytes.len()
+                && (bytes[end].is_ascii_alphanumeric() || matches!(bytes[end], b'-' | b'_' | b'.'))
+            {
+                end += 1;
+            }
+            let min_len = if *prefix == "AKIA" { 16 } else { prefix.len() + 4 };
+            if end.saturating_sub(start) >= min_len {
+                spans.push((start, end));
+            }
+        }
+    }
+
+    // JWTs: eyJ...segments separated by dots.
+    let mut from = 0;
+    while let Some(rel) = text[from..].find("eyJ") {
+        let start = from + rel;
+        from = start + 3;
+        if !at_token_boundary(bytes, start) {
+            continue;
+        }
+        let mut end = start;
+        let mut dots = 0;
+        while end < bytes.len()
+            && (bytes[end].is_ascii_alphanumeric() || matches!(bytes[end], b'-' | b'_' | b'.'))
+        {
+            if bytes[end] == b'.' {
+                dots += 1;
+            }
+            end += 1;
+        }
+        if dots >= 2 && end.saturating_sub(start) >= 20 {
+            spans.push((start, end));
+        }
+    }
+
+    apply_spans(text, spans)
+}
+
 pub fn append_line(path: &Path, line: &str) -> io::Result<()> {
+    let redacted = redact_secrets(line);
     let mut file = open_append(path)?;
-    file.write_all(line.as_bytes())?;
-    if !line.ends_with('\n') {
+    file.write_all(redacted.as_bytes())?;
+    if !redacted.ends_with('\n') {
         file.write_all(b"\n")?;
     }
     Ok(())

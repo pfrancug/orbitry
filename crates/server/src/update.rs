@@ -20,6 +20,51 @@ const USER_AGENT: &str = concat!("orbitry/", env!("CARGO_PKG_VERSION"));
 const CHECKSUMS_NAME: &str = "SHA256SUMS.txt";
 const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(300);
 const API_TIMEOUT: Duration = Duration::from_secs(30);
+/// Hard cap for a downloaded update binary streamed to disk. Far above
+/// any real release binary, far below a disk-filling abuse.
+const MAX_UPDATE_BYTES: u64 = 256 * 1024 * 1024;
+/// Cap for the (tiny) checksums file.
+const MAX_CHECKSUMS_BYTES: u64 = 1024 * 1024;
+/// Only hosts the update flow legitimately talks to: the GitHub API,
+/// github.com (release pages and the initial asset URL), and the
+/// objects host GitHub redirects asset downloads to.
+const ALLOWED_UPDATE_HOSTS: &[&str] = &[
+    "api.github.com",
+    "github.com",
+    "objects.githubusercontent.com",
+];
+
+fn host_allowlisted(url: &reqwest::Url) -> bool {
+    url.scheme() == "https"
+        && url.username().is_empty()
+        && url.password().is_none()
+        && url.host_str()
+            .is_some_and(|host| ALLOWED_UPDATE_HOSTS.iter().any(|allowed| host.eq_ignore_ascii_case(allowed)))
+}
+
+/// Parse and allowlist-check a download URL before any request is made.
+fn validate_download_url(raw: &str) -> Result<reqwest::Url, String> {
+    let url = reqwest::Url::parse(raw)
+        .map_err(|_| "download failed: invalid download URL".to_string())?;
+    if !host_allowlisted(&url) {
+        return Err("download failed: untrusted download host".into());
+    }
+    Ok(url)
+}
+
+/// Redirects must stay on the allowlist too: a release asset URL may
+/// redirect github.com -> objects.githubusercontent.com, nothing else.
+fn redirect_policy() -> reqwest::redirect::Policy {
+    reqwest::redirect::Policy::custom(|attempt| {
+        if attempt.previous().len() > 10 {
+            attempt.error("too many redirects")
+        } else if host_allowlisted(attempt.url()) {
+            attempt.follow()
+        } else {
+            attempt.error("redirect to non-allowlisted host")
+        }
+    })
+}
 
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -224,7 +269,9 @@ impl UpdateService {
                 Ok(inner.info.clone())
             }
             Err(err) => {
-                inner.info.error = Some(err.clone());
+                // `info.error` is API-visible: scrub absolute paths; the
+                // full error is returned/logged server-side by callers.
+                inner.info.error = Some(orbitry_core::strip_absolute_paths(&err));
                 Err(err)
             }
         }
@@ -297,8 +344,11 @@ impl UpdateService {
                 let mut inner = self.lock();
                 inner.info.installing = false;
                 inner.info.phase = UpdatePhase::Error;
-                inner.info.error = Some(err.clone());
-                inner.info.message = Some(err.clone());
+                // API-visible fields: scrub absolute paths (full error was
+                // logged to update.log above).
+                let public_err = orbitry_core::strip_absolute_paths(&err);
+                inner.info.error = Some(public_err.clone());
+                inner.info.message = Some(public_err);
                 Err(err)
             }
         }
@@ -479,6 +529,7 @@ fn api_client(timeout: Duration) -> Result<reqwest::Client, String> {
     reqwest::Client::builder()
         .user_agent(USER_AGENT)
         .timeout(timeout)
+        .redirect(redirect_policy())
         .build()
         .map_err(|err| format!("http client: {err}"))
 }
@@ -490,25 +541,38 @@ async fn download_and_replace(
     checksums_url: &str,
     port: u16,
 ) -> Result<(), String> {
+    // Reject non-allowlisted hosts before any download starts.
+    validate_download_url(asset_url)?;
+    validate_download_url(checksums_url)?;
     let client = api_client(DOWNLOAD_TIMEOUT)?;
+    let exe = current_exe()?;
+    let dir = exe.parent().unwrap_or_else(|| Path::new("."));
+    let tmp = dir.join(format!("{asset_name}.download"));
     service.set_phase(UpdatePhase::Downloading, Some(0), Some("Pobieranie pakietu…"));
-    let bytes = download_with_progress(&client, asset_url, service).await?;
+    // Stream to the temp file (never buffered whole in memory), hashing
+    // incrementally; the SHA-256 check below is unchanged.
+    let actual = download_to_file(&client, asset_url, service, &tmp).await?;
     service.set_phase(UpdatePhase::Verifying, None, Some("Sprawdzanie SHA-256…"));
-    let checksums = download_text(&client, checksums_url).await?;
-    let expected = parse_checksum(&checksums, asset_name).ok_or_else(|| {
-        format!("The checksums file does not list {asset_name}.")
-    })?;
-    let actual = sha256_hex(&bytes);
+    let checksums = match download_text(&client, checksums_url).await {
+        Ok(text) => text,
+        Err(err) => {
+            let _ = fs::remove_file(&tmp);
+            return Err(err);
+        }
+    };
+    let expected = match parse_checksum(&checksums, asset_name) {
+        Some(hash) => hash,
+        None => {
+            let _ = fs::remove_file(&tmp);
+            return Err(format!("The checksums file does not list {asset_name}."));
+        }
+    };
     if actual != expected {
+        let _ = fs::remove_file(&tmp);
         return Err(
             "The downloaded file did not match its checksum. The update was not installed.".into(),
         );
     }
-
-    let exe = current_exe()?;
-    let dir = exe.parent().unwrap_or_else(|| Path::new("."));
-    let tmp = dir.join(format!("{asset_name}.download"));
-    write_atomic(&tmp, &bytes)?;
     log_update(&format!("wrote download to {}", tmp.display()));
 
     service.set_phase(UpdatePhase::Installing, None, Some("Przygotowanie instalacji…"));
@@ -525,11 +589,15 @@ async fn download_and_replace(
     Ok(())
 }
 
-async fn download_with_progress(
+/// Stream a response body to `dest`, hashing as it goes. Aborts and
+/// removes the partial file as soon as `MAX_UPDATE_BYTES` is exceeded.
+async fn download_to_file(
     client: &reqwest::Client,
     url: &str,
     service: &UpdateService,
-) -> Result<Vec<u8>, String> {
+    dest: &Path,
+) -> Result<String, String> {
+    let url = validate_download_url(url)?;
     let mut response = client
         .get(url)
         .send()
@@ -539,32 +607,66 @@ async fn download_with_progress(
         return Err(format!("download failed: GitHub returned {}", response.status()));
     }
     let total = response.content_length();
-    let mut bytes = Vec::new();
+    if total.is_some_and(|value| value > MAX_UPDATE_BYTES) {
+        return Err("download failed: file exceeds the maximum update size".into());
+    }
+    let mut file = fs::File::create(dest)
+        .map_err(|err| format!("could not write download: {err}"))?;
+    let mut hasher = Sha256::new();
+    let mut written: u64 = 0;
     let mut last_pct: u8 = 255;
-    while let Some(chunk) = response
-        .chunk()
-        .await
-        .map_err(|err| format!("download failed: {err}"))?
-    {
-        bytes.extend_from_slice(&chunk);
-        if let Some(total) = total.filter(|value| *value > 0) {
-            let pct = ((bytes.len() as u64).min(total) * 100 / total) as u8;
-            if pct != last_pct {
-                last_pct = pct;
-                service.set_phase(
-                    UpdatePhase::Downloading,
-                    Some(pct),
-                    Some("Pobieranie pakietu…"),
-                );
+    let mut outcome: Result<(), String> = Ok(());
+    loop {
+        match response.chunk().await {
+            Ok(Some(chunk)) => {
+                written = written.saturating_add(chunk.len() as u64);
+                if written > MAX_UPDATE_BYTES {
+                    outcome = Err("download failed: file exceeds the maximum update size".into());
+                    break;
+                }
+                hasher.update(&chunk);
+                if let Err(err) = file.write_all(&chunk) {
+                    outcome = Err(format!("could not write download: {err}"));
+                    break;
+                }
+                if let Some(total) = total.filter(|value| *value > 0) {
+                    let pct = (written.min(total) * 100 / total) as u8;
+                    if pct != last_pct {
+                        last_pct = pct;
+                        service.set_phase(
+                            UpdatePhase::Downloading,
+                            Some(pct),
+                            Some("Pobieranie pakietu…"),
+                        );
+                    }
+                }
+            }
+            Ok(None) => break,
+            Err(err) => {
+                outcome = Err(format!("download failed: {err}"));
+                break;
             }
         }
     }
+    if let Err(err) = outcome {
+        drop(file);
+        let _ = fs::remove_file(dest);
+        return Err(err);
+    }
+    if let Err(err) = file.sync_all() {
+        drop(file);
+        let _ = fs::remove_file(dest);
+        return Err(format!("could not write download: {err}"));
+    }
+    drop(file);
     service.set_phase(UpdatePhase::Downloading, Some(100), Some("Pobieranie zakończone."));
-    Ok(bytes)
+    let digest = hasher.finalize();
+    Ok(digest.iter().map(|byte| format!("{byte:02x}")).collect())
 }
 
 async fn download(client: &reqwest::Client, url: &str) -> Result<Vec<u8>, String> {
-    let response = client
+    let url = validate_download_url(url)?;
+    let mut response = client
         .get(url)
         .send()
         .await
@@ -572,21 +674,29 @@ async fn download(client: &reqwest::Client, url: &str) -> Result<Vec<u8>, String
     if !response.status().is_success() {
         return Err(format!("download failed: GitHub returned {}", response.status()));
     }
-    let bytes = response
-        .bytes()
+    if response
+        .content_length()
+        .is_some_and(|value| value > MAX_CHECKSUMS_BYTES)
+    {
+        return Err("download failed: checksums file exceeds the maximum size".into());
+    }
+    let mut bytes = Vec::new();
+    while let Some(chunk) = response
+        .chunk()
         .await
-        .map_err(|err| format!("download failed: {err}"))?;
-    Ok(bytes.to_vec())
+        .map_err(|err| format!("download failed: {err}"))?
+    {
+        if bytes.len() as u64 + chunk.len() as u64 > MAX_CHECKSUMS_BYTES {
+            return Err("download failed: checksums file exceeds the maximum size".into());
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    Ok(bytes)
 }
 
 async fn download_text(client: &reqwest::Client, url: &str) -> Result<String, String> {
     let bytes = download(client, url).await?;
     String::from_utf8(bytes).map_err(|err| format!("checksums file is not text: {err}"))
-}
-
-fn sha256_hex(bytes: &[u8]) -> String {
-    let digest = Sha256::digest(bytes);
-    digest.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
 fn parse_checksum(text: &str, asset: &str) -> Option<String> {
@@ -618,16 +728,6 @@ fn split_checksum_line(line: &str) -> Option<(&str, &str)> {
     }
     let mut parts = line.split_whitespace();
     Some((parts.next()?, parts.next()?))
-}
-
-fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
-    let mut file = fs::File::create(path)
-        .map_err(|err| format!("could not write {}: {err}", path.display()))?;
-    file.write_all(bytes)
-        .map_err(|err| format!("could not write {}: {err}", path.display()))?;
-    file.sync_all()
-        .map_err(|err| format!("could not write {}: {err}", path.display()))?;
-    Ok(())
 }
 
 #[allow(dead_code)]
@@ -753,6 +853,7 @@ fn log_update(message: &str) {
     if let Some(dir) = path.parent() {
         let _ = fs::create_dir_all(dir);
     }
+    let message = orbitry_core::redact_secrets(message);
     let line = format!("{}  {message}\n", log_timestamp());
     let mut file = match fs::OpenOptions::new().create(true).append(true).open(&path) {
         Ok(file) => file,

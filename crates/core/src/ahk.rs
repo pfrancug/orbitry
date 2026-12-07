@@ -199,7 +199,7 @@ pub fn missing_version_message(version: AhkVersion) -> String {
 }
 
 pub fn parse_requires(path: &Path) -> Option<AhkVersion> {
-    let raw = fs::read_to_string(path).ok()?;
+    let raw = crate::util::read_text_capped(path)?;
     for line in raw.lines().take(40) {
         let trimmed = line.trim();
         if trimmed.is_empty() {

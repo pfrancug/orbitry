@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use crate::compose_parse::{is_known_compose_field, line_indent, looks_like_yaml_key, yaml_key};
 use crate::config::display_path;
 use crate::docker::compose_file_in;
 
@@ -213,7 +214,7 @@ fn enrich(target: &mut DatabaseInfo, other: &DatabaseInfo) {
 fn collect_env_databases(dir: &Path, out: &mut Vec<DatabaseInfo>) {
     for name in ENV_FILES {
         let path = dir.join(name);
-        let Ok(text) = fs::read_to_string(&path) else {
+        let Some(text) = crate::util::read_text_capped(&path) else {
             continue;
         };
         for (key, value) in env_pairs(&text) {
@@ -617,7 +618,7 @@ fn collect_prisma_databases(dir: &Path, out: &mut Vec<DatabaseInfo>) {
     ];
     for rel in CANDIDATES {
         let path = dir.join(rel);
-        let Ok(text) = fs::read_to_string(&path) else {
+        let Some(text) = crate::util::read_text_capped(&path) else {
             continue;
         };
         if let Some(mut info) = database_from_prisma(&text) {
@@ -716,7 +717,7 @@ fn collect_compose_databases(dir: &Path, out: &mut Vec<DatabaseInfo>) {
     let Some(file) = compose_file_in(dir) else {
         return;
     };
-    let Ok(text) = fs::read_to_string(&file) else {
+    let Some(text) = crate::util::read_text_capped(&file) else {
         return;
     };
     let file_name = file
@@ -753,7 +754,7 @@ fn parse_compose_db_services(text: &str) -> Vec<ComposeDbService> {
         if trimmed.is_empty() || trimmed.starts_with('#') {
             continue;
         }
-        let indent = raw.chars().take_while(|ch| *ch == ' ' || *ch == '\t').count();
+        let indent = line_indent(raw);
         if !in_services {
             if trimmed == "services:" || trimmed.starts_with("services:") {
                 in_services = true;
@@ -926,34 +927,6 @@ fn host_port_from_compose_mapping(raw: &str) -> Option<u16> {
     }
 }
 
-fn looks_like_yaml_key(trimmed: &str) -> bool {
-    let Some(key) = trimmed.split(':').next() else {
-        return false;
-    };
-    !key.is_empty() && !key.starts_with('-') && !key.contains(' ') && !key.contains('{')
-}
-
-fn is_known_compose_field(trimmed: &str) -> bool {
-    const FIELDS: &[&str] = &[
-        "image:", "build:", "command:", "ports:", "environment:", "env_file:", "volumes:",
-        "depends_on:", "restart:", "networks:", "network_mode:", "container_name:", "profiles:",
-        "healthcheck:", "labels:", "expose:", "stdin_open:", "tty:", "user:", "working_dir:",
-        "entrypoint:", "extra_hosts:", "cap_add:", "cap_drop:", "devices:", "deploy:", "logging:",
-        "secrets:", "configs:", "extends:", "pid:", "privileged:", "pull_policy:", "scale:",
-        "init:", "read_only:", "platform:", "runtime:", "sysctls:", "shm_size:", "hostname:",
-    ];
-    let lower = trimmed.to_ascii_lowercase();
-    FIELDS.iter().any(|field| lower.starts_with(field))
-}
-
-fn yaml_key(trimmed: &str) -> Option<String> {
-    let key = trimmed.split(':').next()?.trim();
-    if key.is_empty() || key.starts_with('&') || key.starts_with('*') {
-        return None;
-    }
-    Some(key.to_string())
-}
-
 fn collect_dependency_databases(dir: &Path, out: &mut Vec<DatabaseInfo>) {
     let mut engines = BTreeSet::new();
     if let Some(names) = read_js_dep_names(dir) {
@@ -1003,7 +976,7 @@ fn collect_dependency_databases(dir: &Path, out: &mut Vec<DatabaseInfo>) {
 }
 
 fn read_js_dep_names(dir: &Path) -> Option<Vec<String>> {
-    let data = fs::read(dir.join("package.json")).ok()?;
+    let data = crate::util::read_bytes_capped(dir.join("package.json"))?;
     let data = crate::config::strip_bom(&data);
     let value: serde_json::Value = serde_json::from_slice(data).ok()?;
     let mut names = Vec::new();
@@ -1041,7 +1014,7 @@ fn engine_from_js_dep(name: &str) -> Option<&'static str> {
 }
 
 fn read_cargo_dep_names(dir: &Path) -> Option<Vec<String>> {
-    let text = fs::read_to_string(dir.join("Cargo.toml")).ok()?;
+    let text = crate::util::read_text_capped(dir.join("Cargo.toml"))?;
     let value: toml::Value = text.parse().ok()?;
     let mut names = Vec::new();
     for section in ["dependencies", "dev-dependencies", "build-dependencies"] {
@@ -1072,7 +1045,7 @@ fn engine_from_rust_dep(name: &str) -> Option<&'static str> {
 
 fn read_python_dep_names(dir: &Path) -> Option<Vec<String>> {
     let mut names = Vec::new();
-    if let Ok(text) = fs::read_to_string(dir.join("pyproject.toml")) {
+    if let Some(text) = crate::util::read_text_capped(dir.join("pyproject.toml")) {
         if let Ok(value) = text.parse::<toml::Value>() {
             if let Some(project) = value.get("project") {
                 if let Some(deps) = project.get("dependencies").and_then(|v| v.as_array()) {
@@ -1090,7 +1063,7 @@ fn read_python_dep_names(dir: &Path) -> Option<Vec<String>> {
             }
         }
     }
-    if let Ok(text) = fs::read_to_string(dir.join("requirements.txt")) {
+    if let Some(text) = crate::util::read_text_capped(dir.join("requirements.txt")) {
         for line in text.lines() {
             let line = line.trim();
             if line.is_empty() || line.starts_with('#') || line.starts_with('-') {
@@ -1128,7 +1101,7 @@ fn engine_from_python_dep(name: &str) -> Option<&'static str> {
 }
 
 fn read_go_dep_names(dir: &Path) -> Option<Vec<String>> {
-    let text = fs::read_to_string(dir.join("go.mod")).ok()?;
+    let text = crate::util::read_text_capped(dir.join("go.mod"))?;
     let mut names = Vec::new();
     for line in text.lines() {
         let line = line.trim();

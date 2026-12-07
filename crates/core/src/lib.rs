@@ -6,6 +6,7 @@ mod app_autostart;
 mod artifacts;
 mod autostart;
 mod bridge;
+mod compose_parse;
 mod config;
 mod databases;
 mod docker;
@@ -51,12 +52,12 @@ pub use config::{
 };
 pub use ai::detect_ai_dependencies;
 pub use databases::{detect_databases, DatabaseInfo, DatabaseSource};
-pub use error::{CoreError, CoreResult};
+pub use error::{strip_absolute_paths, CoreError, CoreResult};
 pub use git::{find_git_root, GitInfo};
 pub use health::{check_health, HealthInfo, HealthStatus};
 pub use group::{group_projects, PartRole, ProjectPart, RepoGroup};
 pub use logpump::run_log_pump;
-pub use logs::{clamp_log_limit_mb, DEFAULT_LOG_LIMIT_MB, MAX_LOG_LIMIT_MB, MIN_LOG_LIMIT_MB};
+pub use logs::{clamp_log_limit_mb, redact_secrets, DEFAULT_LOG_LIMIT_MB, MAX_LOG_LIMIT_MB, MIN_LOG_LIMIT_MB};
 pub use manager::{ProcessManager, StartError, Subscription};
 pub use metrics::{MetricsHub, MetricsSnapshot};
 pub use models::{

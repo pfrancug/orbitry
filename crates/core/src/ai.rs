@@ -1,7 +1,6 @@
 //! Detect AI-related project signals from manifests (no network).
 
 use std::collections::BTreeSet;
-use std::fs;
 use std::path::Path;
 
 /// Known JS / Python / path signals that mark a project as AI-related.
@@ -94,7 +93,7 @@ fn collect_swift_ai(dir: &Path, out: &mut BTreeSet<String>) {
 }
 
 fn collect_js_ai(dir: &Path, out: &mut BTreeSet<String>) {
-    let Ok(data) = fs::read(dir.join("package.json")) else {
+    let Some(data) = crate::util::read_bytes_capped(dir.join("package.json")) else {
         return;
     };
     let data = crate::config::strip_bom(&data);
@@ -126,7 +125,7 @@ fn is_js_ai_package(name: &str) -> bool {
 
 fn collect_python_ai(dir: &Path, out: &mut BTreeSet<String>) {
     for file in ["requirements.txt", "requirements-dev.txt"] {
-        if let Ok(text) = fs::read_to_string(dir.join(file)) {
+        if let Some(text) = crate::util::read_text_capped(dir.join(file)) {
             for line in text.lines() {
                 let pkg = python_req_name(line);
                 if let Some(pkg) = pkg {
@@ -137,7 +136,7 @@ fn collect_python_ai(dir: &Path, out: &mut BTreeSet<String>) {
             }
         }
     }
-    if let Ok(text) = fs::read_to_string(dir.join("pyproject.toml")) {
+    if let Some(text) = crate::util::read_text_capped(dir.join("pyproject.toml")) {
         let lower = text.to_ascii_lowercase();
         for pkg in PYTHON_AI_PACKAGES {
             // Cheap token search in pyproject bodies.

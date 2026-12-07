@@ -23,7 +23,7 @@ use orbitry_core::{
     static_compose_projects, validate_compose_service,
     AhkStatus, AppAutostartReport, AutostartApp, AutostartEntryResolution, AutostartStatus,
     BridgeStatus, ComposeAction, ComposeProject, Config, ConfigBridgeMode,
-    CoreError, CoreResult, ListeningSnapshot,
+    CoreError, CoreResult, ListeningSnapshot, strip_absolute_paths,
     MetricsHub, MetricsSnapshot, ModelsInventory, ModelsScanState, OpenInTargets, PortOverride,
     ProcessManager, Project,
     RepoGroup, Run, RunStatus, ScanAreaState, ScanProgress, SCANNER_VERSION, ScanCache,
@@ -208,6 +208,7 @@ async fn serve(
         .await;
     manager.restore().await;
     if let Some(err) = manager.restore_error().await {
+        eprintln!("orbitry: run history: {err}");
         startup_warnings.push(corrupt_warning(
             "corrupt_runs",
             "Run history could not be loaded; it was left unchanged.",
@@ -308,6 +309,7 @@ async fn serve(
         }
     };
     if let Some(err) = auth.load_error() {
+        eprintln!("orbitry: sessions: {err}");
         startup_warnings.push(corrupt_warning(
             "corrupt_sessions",
             "Saved sign-in sessions could not be loaded; you may need to sign in again.",
@@ -516,7 +518,7 @@ async fn post_scan(
 async fn get_config(
     State(state): State<Arc<AppState>>,
 ) -> Result<Json<ConfigResponse>, (StatusCode, String)> {
-    let config = load_config_checked(&state).map_err(internal)?;
+    let config = load_config_checked(&state).map_err(internal_core)?;
     Ok(Json(config_response(&state, config)))
 }
 
@@ -579,7 +581,7 @@ async fn put_config(
     State(state): State<Arc<AppState>>,
     Json(body): Json<ConfigBody>,
 ) -> Result<Json<ConfigResponse>, (StatusCode, String)> {
-    let existing = load_config_checked(&state).map_err(internal)?;
+    let existing = load_config_checked(&state).map_err(internal_core)?;
     let wants_password_change = body.clear_lan_password == Some(true)
         || body
             .lan_password
@@ -684,7 +686,7 @@ async fn put_config(
     let ahk_changed = config.ahk_plugin != existing.ahk_plugin;
     let overrides_changed = config.port_overrides != existing.port_overrides;
     let models_docs_changed = config.models_include_docs != existing.models_include_docs;
-    save_config(&state.config_path, &config).map_err(internal)?;
+    save_config(&state.config_path, &config).map_err(internal_core)?;
     if invalidate_sessions {
         state.auth.invalidate_all();
     }
@@ -712,7 +714,7 @@ async fn put_config(
         tokio::task::spawn_blocking(move || set_autostart_enabled(enabled))
             .await
             .map_err(|err| internal(format!("autostart task: {err}")))?
-            .map_err(internal)?;
+            .map_err(internal_core)?;
     }
 
     Ok(Json(config_response(&state, config)))
@@ -1085,13 +1087,13 @@ async fn post_open(
     let canonical_path = std::fs::canonicalize(&requested).map_err(|_| {
         (
             StatusCode::NOT_FOUND,
-            format!("folder not found: {}", requested.display()),
+            "folder not found".to_string(),
         )
     })?;
     if !canonical_path.is_dir() {
         return Err((
             StatusCode::NOT_FOUND,
-            format!("folder not found: {}", requested.display()),
+            "folder not found".to_string(),
         ));
     }
     let mut allowed: Vec<PathBuf> = Vec::new();
@@ -1137,9 +1139,14 @@ async fn post_open(
     .map_err(|err| internal(format!("open: {err}")))?;
     match result {
         Ok(()) => Ok(StatusCode::NO_CONTENT),
-        Err(err) if err.starts_with("folder not found") => Err((StatusCode::NOT_FOUND, err)),
+        Err(err) if err.starts_with("folder not found") => {
+            Err((StatusCode::NOT_FOUND, "folder not found".to_string()))
+        }
         Err(err) if err.starts_with("unknown open kind") => Err((StatusCode::BAD_REQUEST, err)),
-        Err(err) => Err((StatusCode::BAD_REQUEST, err)),
+        Err(err) => {
+            eprintln!("orbitry: open failed: {err}");
+            Err((StatusCode::BAD_REQUEST, strip_absolute_paths(&err)))
+        }
     }
 }
 
@@ -1173,7 +1180,7 @@ fn start_scan(state: Arc<AppState>) {
         }
         if let Err(err) = result {
             if let Ok(mut inventory) = state.inventory.lock() {
-                inventory.scan.error = Some(err.to_string());
+                inventory.scan.error = Some(err.client_message());
                 inventory.scan.stale = !inventory.groups.is_empty();
                 inventory.scan.state = if inventory.groups.is_empty() {
                     ScanState::Scanning
@@ -1188,7 +1195,8 @@ fn start_scan(state: Arc<AppState>) {
 async fn run_scan(state: Arc<AppState>) -> CoreResult<()> {
     let result = run_scan_inner(Arc::clone(&state)).await;
     if let Err(err) = &result {
-        emit_scan_progress_error(&state, err.to_string());
+        eprintln!("orbitry: scan failed: {err}");
+        emit_scan_progress_error(&state, err.client_message());
     }
     result
 }
@@ -1553,7 +1561,7 @@ async fn post_auth_login(
 ) -> Result<Response, (StatusCode, String)> {
     let ip = addr.ip().to_string();
     state.auth.begin_login_attempt(&ip).map_err(|err| (StatusCode::TOO_MANY_REQUESTS, err))?;
-    let config = load_config_checked(&state).map_err(internal)?;
+    let config = load_config_checked(&state).map_err(internal_core)?;
     if !config.lan_password_set() {
         return Err((
             StatusCode::BAD_REQUEST,
@@ -1720,7 +1728,9 @@ fn start_models_scan(state: Arc<AppState>) {
                     } else {
                         ModelsScanState::Idle
                     };
-                    inventory.scan.error = Some(format!("models scan: {err}"));
+                    eprintln!("orbitry: models scan failed: {err}");
+                    inventory.scan.error =
+                        Some(strip_absolute_paths(&format!("models scan: {err}")));
                 }
             }
         }
@@ -1749,7 +1759,10 @@ async fn post_update_check(
             info.auto_check = auto_check;
             Ok(Json(info))
         }
-        Err(err) => Err((StatusCode::BAD_GATEWAY, err)),
+        Err(err) => {
+            eprintln!("orbitry: update check failed: {err}");
+            Err((StatusCode::BAD_GATEWAY, strip_absolute_paths(&err)))
+        }
     }
 }
 
@@ -1818,21 +1831,36 @@ async fn post_update(
 }
 
 fn internal<E: std::fmt::Display>(err: E) -> (StatusCode, String) {
-    (StatusCode::INTERNAL_SERVER_ERROR, err.to_string())
+    let text = err.to_string();
+    eprintln!("orbitry: request failed: {text}");
+    (
+        StatusCode::INTERNAL_SERVER_ERROR,
+        strip_absolute_paths(&text),
+    )
+}
+
+/// Like `internal`, but for typed core errors: the path carried by the
+/// `Io`/`Parse` variants is dropped structurally (not just scrubbed
+/// textually), and the full error is logged server-side.
+fn internal_core(err: CoreError) -> (StatusCode, String) {
+    eprintln!("orbitry: request failed: {err}");
+    (StatusCode::INTERNAL_SERVER_ERROR, err.client_message())
 }
 
 const CORRUPT_CONFIG_MESSAGE: &str = "Config file could not be loaded. Orbitry is using \
     default settings in memory; your file was left unchanged.";
 
 /// Build the dashboard warning for a present-but-unreadable data file. The
-/// typed error's text (same strings the old `String` errors carried) rides
-/// in the hint so the panel shows the exact read/parse failure.
+/// hint carries the typed error's client-safe text (`client_message`):
+/// the read/parse failure without the absolute file path, which would
+/// otherwise leak through the API. The full error is logged server-side
+/// at the load sites.
 fn corrupt_warning(code: &str, message: &str, err: &CoreError) -> Warning {
     Warning {
         code: code.to_string(),
         severity: WarningSeverity::Error,
         message: message.to_string(),
-        hint: Some(err.to_string()),
+        hint: Some(err.client_message()),
         port: None,
         run_id: None,
         part_id: None,
@@ -1843,7 +1871,7 @@ fn corrupt_warning(code: &str, message: &str, err: &CoreError) -> Warning {
 
 /// Insert a data warning once (by code + message + hint) and log it the
 /// first time. Repeated loads of a still-corrupt file stay quiet.
-fn record_data_warning(state: &AppState, warning: Warning) {
+fn record_data_warning(state: &AppState, warning: Warning) -> bool {
     if let Ok(mut slot) = state.data_warnings.lock() {
         let duplicate = slot.iter().any(|existing| {
             existing.code == warning.code
@@ -1851,7 +1879,7 @@ fn record_data_warning(state: &AppState, warning: Warning) {
                 && existing.hint == warning.hint
         });
         if duplicate {
-            return;
+            return false;
         }
         eprintln!(
             "orbitry: {}: {} ({})",
@@ -1860,7 +1888,9 @@ fn record_data_warning(state: &AppState, warning: Warning) {
             warning.hint.as_deref().unwrap_or("")
         );
         slot.push(warning);
+        return true;
     }
+    false
 }
 
 fn clear_data_warning(state: &AppState, code: &str) {
@@ -1881,10 +1911,12 @@ fn load_config_checked(state: &AppState) -> CoreResult<Config> {
             Ok(config)
         }
         Err(err) => {
-            record_data_warning(
+            if record_data_warning(
                 state,
                 corrupt_warning("corrupt_config", CORRUPT_CONFIG_MESSAGE, &err),
-            );
+            ) {
+                eprintln!("orbitry: corrupt_config detail: {err}");
+            }
             Err(err)
         }
     }
@@ -1963,7 +1995,7 @@ async fn post_docker(
         .ok_or_else(|| (StatusCode::NOT_FOUND, "compose project not found".into()))?;
     run_compose_action(&project, body.action, body.service.as_deref())
         .await
-        .map_err(internal)?;
+        .map_err(internal_core)?;
     refresh_compose_state(&state).await;
     Ok(Json(compose_snapshot(&state)))
 }
@@ -1982,7 +2014,7 @@ async fn get_docker_logs(
         .ok_or_else(|| (StatusCode::NOT_FOUND, "compose project not found".into()))?;
     let text = compose_logs(&project, query.service.as_deref())
         .await
-        .map_err(internal)?;
+        .map_err(internal_core)?;
     Ok(Json(DockerLogs { text }))
 }
 

@@ -375,6 +375,7 @@ function withOverrides(next: {
   ahkPlugin?: boolean;
   lanAccess?: boolean;
   lanPassword?: string;
+  lanCurrentPassword?: string;
   clearLanPassword?: boolean;
 }) {
   return {
@@ -397,6 +398,7 @@ function withOverrides(next: {
     ahkPlugin: next.ahkPlugin ?? dash.config?.ahkPlugin ?? true,
     lanAccess: next.lanAccess ?? dash.config?.lanAccess ?? false,
     ...(next.lanPassword != null ? { lanPassword: next.lanPassword } : {}),
+    ...(next.lanCurrentPassword != null ? { lanCurrentPassword: next.lanCurrentPassword } : {}),
     ...(next.clearLanPassword ? { clearLanPassword: true } : {}),
   };
 }
@@ -485,6 +487,7 @@ export async function persist(next: {
   ahkPlugin?: boolean;
   lanAccess?: boolean;
   lanPassword?: string;
+  lanCurrentPassword?: string;
   clearLanPassword?: boolean;
 }) {
   dash.error = null;
@@ -609,27 +612,33 @@ export async function setLanAccess(enabled: boolean) {
   });
 }
 
-export async function setLanPassword(password: string) {
+export async function setLanPassword(password: string, currentPassword?: string) {
   if (!dash.config) return;
   const value = password.trim();
   if (!value) {
     dash.error = t("settings.network.passwordEmpty");
     return;
   }
+  if ([...value].length < 12) {
+    dash.error = t("settings.network.passwordTooShort");
+    return;
+  }
   await persist({
     roots: dash.config.roots,
     scriptPatterns: dash.config.scriptPatterns,
     lanPassword: value,
+    ...(currentPassword != null ? { lanCurrentPassword: currentPassword } : {}),
     lanAccess: dash.config.lanAccess ?? false,
   });
 }
 
-export async function clearLanPassword() {
+export async function clearLanPassword(currentPassword?: string) {
   if (!dash.config) return;
   await persist({
     roots: dash.config.roots,
     scriptPatterns: dash.config.scriptPatterns,
     clearLanPassword: true,
+    ...(currentPassword != null ? { lanCurrentPassword: currentPassword } : {}),
     lanAccess: false,
   });
 }

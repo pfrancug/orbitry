@@ -20,6 +20,7 @@
   let ignoreDraft = $state("");
   let lanPasswordDraft = $state("");
   let lanPasswordConfirm = $state("");
+  let lanCurrentPasswordDraft = $state("");
 
   const categories = $derived(
     [
@@ -36,13 +37,27 @@
   async function saveLanPassword(event: Event) {
     event.preventDefault();
     if (!lanPasswordDraft.trim()) return;
+    if (dash.config?.lanPasswordSet && !lanCurrentPasswordDraft.trim()) {
+      dash.error = t("settings.network.currentPasswordRequired");
+      return;
+    }
     if (lanPasswordDraft !== lanPasswordConfirm) {
       dash.error = t("settings.network.passwordMismatch");
       return;
     }
-    await setLanPassword(lanPasswordDraft);
+    await setLanPassword(lanPasswordDraft, lanCurrentPasswordDraft || undefined);
     lanPasswordDraft = "";
     lanPasswordConfirm = "";
+    lanCurrentPasswordDraft = "";
+  }
+
+  async function removeLanPassword() {
+    if (dash.config?.lanPasswordSet && !lanCurrentPasswordDraft.trim()) {
+      dash.error = t("settings.network.currentPasswordRequired");
+      return;
+    }
+    await clearLanPassword(lanCurrentPasswordDraft || undefined);
+    lanCurrentPasswordDraft = "";
   }
 
   async function onLogout() {
@@ -247,6 +262,9 @@
             {t("settings.network.lanAccess")}
           </label>
           <p class="hint">{t("settings.network.lanAccessHint")}</p>
+          {#if dash.config.lanAccess === true}
+            <p class="hint warn-hint">{t("settings.network.trustedLanWarning")}</p>
+          {/if}
           {#if dash.config.lanRestartRequired}
             <p class="hint warn-hint">{t("settings.network.restartRequired")}</p>
           {/if}
@@ -256,7 +274,18 @@
           <p class="hint">
             {dash.config.lanPasswordSet ? t("settings.network.passwordSet") : t("settings.network.passwordUnset")}
           </p>
-          <form class="root-form lan-password-form" onsubmit={saveLanPassword}>
+          <form class="root-form lan-password-form" class:lan-password-form-reauth={dash.config.lanPasswordSet} onsubmit={saveLanPassword}>
+            {#if dash.config.lanPasswordSet}
+              <label class="sr-only" for="lan-current-password">{t("settings.network.currentPassword")}</label>
+              <input
+                id="lan-current-password"
+                type="password"
+                autocomplete="current-password"
+                bind:value={lanCurrentPasswordDraft}
+                placeholder={t("settings.network.currentPassword")}
+                disabled={dash.saving}
+              />
+            {/if}
             <label class="sr-only" for="lan-password">{t("settings.network.password")}</label>
             <input
               id="lan-password"
@@ -281,7 +310,7 @@
           </form>
           {#if dash.config.lanPasswordSet}
             <div class="page-actions" style="margin-top: 0.55rem;">
-              <button class="btn ghost" type="button" disabled={dash.saving} onclick={() => clearLanPassword()}>
+              <button class="btn ghost" type="button" disabled={dash.saving} onclick={removeLanPassword}>
                 {t("settings.network.passwordClear")}
               </button>
               <button class="btn ghost" type="button" onclick={onLogout}>
@@ -754,6 +783,9 @@
   .warn-hint { color: var(--warn); }
   .lan-password-form {
     grid-template-columns: 1fr 1fr auto;
+  }
+  .lan-password-form-reauth {
+    grid-template-columns: 1fr 1fr 1fr auto;
   }
   .lan-url-list {
     list-style: none;

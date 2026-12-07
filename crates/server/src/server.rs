@@ -422,6 +422,9 @@ struct ConfigBody {
     /// When true, clears the stored LAN password hash and turns LAN access off.
     #[serde(default)]
     clear_lan_password: Option<bool>,
+    /// Current LAN password. Required to change or clear an existing LAN password.
+    #[serde(default)]
+    lan_current_password: Option<String>,
 }
 
 async fn put_config(
@@ -429,6 +432,23 @@ async fn put_config(
     Json(body): Json<ConfigBody>,
 ) -> Result<Json<ConfigResponse>, (StatusCode, String)> {
     let existing = load_config(&state.config_path).map_err(internal)?;
+    let wants_password_change = body.clear_lan_password == Some(true)
+        || body
+            .lan_password
+            .as_deref()
+            .is_some_and(|password| !password.trim().is_empty());
+    if existing.lan_password_set() && wants_password_change {
+        let current_ok = body
+            .lan_current_password
+            .as_deref()
+            .is_some_and(|current| verify_password(current, &existing.lan_password_hash));
+        if !current_ok {
+            return Err((
+                StatusCode::UNAUTHORIZED,
+                "Current LAN password is incorrect.".into(),
+            ));
+        }
+    }
     let autostart_apps_provided = body.autostart_apps.is_some();
     let mut config = Config {
         roots: body.roots,
@@ -1164,7 +1184,7 @@ async fn post_auth_login(
     Json(body): Json<LoginBody>,
 ) -> Result<Response, (StatusCode, String)> {
     let ip = addr.ip().to_string();
-    state.auth.check_rate_limit(&ip).map_err(|err| (StatusCode::TOO_MANY_REQUESTS, err))?;
+    state.auth.begin_login_attempt(&ip).map_err(|err| (StatusCode::TOO_MANY_REQUESTS, err))?;
     let config = load_config(&state.config_path).map_err(internal)?;
     if !config.lan_password_set() {
         return Err((
@@ -1173,7 +1193,6 @@ async fn post_auth_login(
         ));
     }
     if !verify_password(&body.password, &config.lan_password_hash) {
-        state.auth.record_failure(&ip);
         return Err((StatusCode::UNAUTHORIZED, "Incorrect password.".into()));
     }
     state.auth.clear_failures(&ip);

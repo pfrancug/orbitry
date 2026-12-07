@@ -78,6 +78,7 @@ export function saveConfig(config: {
   ahkPlugin?: boolean;
   lanAccess?: boolean;
   lanPassword?: string;
+  lanCurrentPassword?: string;
   clearLanPassword?: boolean;
 }): Promise<AppConfig> {
   return request("/api/config", {

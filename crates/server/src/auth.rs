@@ -16,15 +16,19 @@ use axum::http::{HeaderMap, HeaderValue};
 use orbitry_core::now_ms;
 use rand::RngCore;
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 
 pub const SESSION_COOKIE: &str = "orbitry_session";
-const SESSION_TTL_MS: i64 = 30 * 24 * 60 * 60 * 1000;
+// 7 days: a shorter LAN session lifetime limits how long a leaked session
+// token stays usable if it is exposed on the local network.
+const SESSION_TTL_MS: i64 = 7 * 24 * 60 * 60 * 1000;
+const MIN_PASSPHRASE_LEN: usize = 12;
 const MAX_FAILURES: u32 = 5;
 const LOCKOUT: Duration = Duration::from_secs(60);
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct StoredSession {
-    token: String,
+    token_hash: String,
     expires_at: i64,
 }
 
@@ -66,14 +70,14 @@ impl AuthState {
             .lock()
             .map_err(|_| "session lock failed".to_string())?;
         sessions.retain(|_, exp| *exp > now_ms());
-        sessions.insert(token.clone(), expires_at);
+        sessions.insert(hash_session_token(&token), expires_at);
         save_sessions(&self.sessions_path, &sessions)?;
         Ok(token)
     }
 
     pub fn revoke_session(&self, token: &str) {
         if let Ok(mut sessions) = self.sessions.lock() {
-            sessions.remove(token);
+            sessions.remove(&hash_session_token(token));
             let _ = save_sessions(&self.sessions_path, &sessions);
         }
     }
@@ -84,10 +88,11 @@ impl AuthState {
         };
         let now = now_ms();
         sessions.retain(|_, exp| *exp > now);
-        match sessions.get(token) {
+        let token_hash = hash_session_token(token);
+        match sessions.get(&token_hash) {
             Some(exp) if *exp > now => true,
             Some(_) => {
-                sessions.remove(token);
+                sessions.remove(&token_hash);
                 let _ = save_sessions(&self.sessions_path, &sessions);
                 false
             }
@@ -95,7 +100,7 @@ impl AuthState {
         }
     }
 
-    pub fn check_rate_limit(&self, ip: &str) -> Result<(), String> {
+    pub fn begin_login_attempt(&self, ip: &str) -> Result<(), String> {
         let mut failures = self
             .failures
             .lock()
@@ -112,18 +117,12 @@ impl AuthState {
             bucket.locked_until = None;
             bucket.count = 0;
         }
-        Ok(())
-    }
-
-    pub fn record_failure(&self, ip: &str) {
-        if let Ok(mut failures) = self.failures.lock() {
-            let bucket = failures.entry(ip.to_string()).or_default();
-            bucket.count = bucket.count.saturating_add(1);
-            if bucket.count >= MAX_FAILURES {
-                bucket.locked_until = Some(Instant::now() + LOCKOUT);
-                bucket.count = 0;
-            }
+        bucket.count = bucket.count.saturating_add(1);
+        if bucket.count >= MAX_FAILURES {
+            bucket.locked_until = Some(Instant::now() + LOCKOUT);
+            bucket.count = 0;
         }
+        Ok(())
     }
 
     pub fn clear_failures(&self, ip: &str) {
@@ -138,8 +137,10 @@ pub fn hash_password(password: &str) -> Result<String, String> {
     if password.is_empty() {
         return Err("Password cannot be empty.".into());
     }
-    if password.len() < 4 {
-        return Err("Password must be at least 4 characters.".into());
+    if password.chars().count() < MIN_PASSPHRASE_LEN {
+        return Err(format!(
+            "Password must be at least {MIN_PASSPHRASE_LEN} characters."
+        ));
     }
     let salt = SaltString::generate(&mut OsRng);
     Argon2::default()
@@ -231,6 +232,11 @@ fn random_token() -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
+fn hash_session_token(token: &str) -> String {
+    let digest = Sha256::digest(token.as_bytes());
+    digest.iter().map(|b| format!("{b:02x}")).collect()
+}
+
 fn load_sessions(path: &Path) -> HashMap<String, i64> {
     let Ok(data) = fs::read(path) else {
         return HashMap::new();
@@ -241,8 +247,8 @@ fn load_sessions(path: &Path) -> HashMap<String, i64> {
     let now = now_ms();
     items
         .into_iter()
-        .filter(|item| item.expires_at > now && !item.token.is_empty())
-        .map(|item| (item.token, item.expires_at))
+        .filter(|item| item.expires_at > now && !item.token_hash.is_empty())
+        .map(|item| (item.token_hash, item.expires_at))
         .collect()
 }
 
@@ -252,8 +258,8 @@ fn save_sessions(path: &Path, sessions: &HashMap<String, i64>) -> Result<(), Str
     }
     let items: Vec<StoredSession> = sessions
         .iter()
-        .map(|(token, expires_at)| StoredSession {
-            token: token.clone(),
+        .map(|(token_hash, expires_at)| StoredSession {
+            token_hash: token_hash.clone(),
             expires_at: *expires_at,
         })
         .collect();

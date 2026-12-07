@@ -397,18 +397,28 @@ export function runScripts(part: ProjectPart | null | undefined): DetectedScript
   return allScripts(part).filter((script) => isRunKind(script.kind));
 }
 
-/** Scripts eligible for autostart / start actions (any detected script). */
+/**
+ * Scripts eligible for autostart: run kinds only (dev/preview), mirroring the
+ * backend resolver (`ScriptKind::is_run_kind` — `Dev | Preview` — in
+ * crates/core/src/config.rs and `resolve_script` /
+ * `default_autostart_script` in crates/core/src/app_autostart.rs). Manual
+ * launching is unaffected: run buttons and the script menu use
+ * allScripts()/primaryScript() exactly as before.
+ */
 export function runnableScripts(part: ProjectPart | null | undefined): DetectedScript[] {
-  return allScripts(part);
+  return runScripts(part);
 }
 
-/** Historical autostart pick: first dev, else first preview, else first script. */
+/**
+ * Autostart default pick, mirroring the backend `default_autostart_script`:
+ * first dev script, else first preview script, else null when the part has
+ * no run-kind script. There is no fallback to the first script of any kind.
+ */
 export function defaultAutostartScript(part: ProjectPart | null | undefined): DetectedScript | null {
   const scripts = runnableScripts(part);
   return (
     scripts.find((script) => script.kind === "dev") ??
     scripts.find((script) => script.kind === "preview") ??
-    scripts[0] ??
     null
   );
 }

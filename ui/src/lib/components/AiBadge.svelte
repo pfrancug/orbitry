@@ -29,9 +29,9 @@
 </script>
 
 {#if items.length}
-  <HoverPopover>
+  <HoverPopover label={title}>
     {#snippet children()}
-      <span class="tag-badge ai-badge" role="note" aria-label={title}>
+      <span class="tag-badge ai-badge">
         <Icon name="models" size={11} />
         {t("ai.badge")}
       </span>

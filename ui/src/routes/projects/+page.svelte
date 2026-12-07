@@ -4,6 +4,7 @@
   import { loadExpanded, toggleExpanded } from "$lib/expand";
   import { groupSearchText } from "$lib/format";
   import { runState } from "$lib/runs.svelte";
+  import { t } from "$lib/i18n.svelte";
   import type { RepoGroup } from "$lib/types";
   import Icon from "$lib/components/Icon.svelte";
 
@@ -50,22 +51,25 @@
 
 <div class="page-head">
   <div>
-    <h1>Projects</h1>
+    <h1>{t("projects.title")}</h1>
     <p>
       {#if dash.loading && dash.groups.length === 0}
-        Scanning...
+        {t("projects.scanning")}
       {:else if startsLocked() && dash.groups.length === 0}
-        Verifying projects…
+        {t("projects.verifying")}
+      {:else if visible.length === dash.groups.length}
+        {t("projects.count", { count: visible.length })}
+        {#if running > 0}· {t("projects.running", { count: running })}{/if}
       {:else}
-        {visible.length}{visible.length === dash.groups.length ? "" : ` of ${dash.groups.length}`} projects
-        {#if running > 0}· {running} running{/if}
+        {t("projects.countFiltered", { shown: visible.length, projects: dash.groups.length })}
+        {#if running > 0}· {t("projects.running", { count: running })}{/if}
       {/if}
     </p>
   </div>
   <label class="search">
     <Icon name="search" size={15} />
-    <span class="sr-only">Search projects</span>
-    <input bind:value={dash.query} placeholder="Search projects, apps, branches..." />
+    <span class="sr-only">{t("projects.search")}</span>
+    <input bind:value={dash.query} placeholder={t("projects.searchPh")} />
   </label>
 </div>
 
@@ -77,14 +81,14 @@
   </div>
 {:else if visible.length === 0 && removedProjects().length === 0}
   <div class="empty-card">
-    <strong>{dash.groups.length === 0 ? "Nothing in orbit yet." : "No matches."}</strong>
+    <strong>{dash.groups.length === 0 ? t("projects.empty") : t("projects.noMatches")}</strong>
     <p>
       {dash.groups.length === 0
-        ? "Open Settings and add a folder of projects."
-        : "Try a different name, branch, or script."}
+        ? t("projects.emptyHint")
+        : t("projects.noMatchesHint")}
     </p>
     {#if dash.groups.length === 0}
-      <a class="btn primary" href="/settings">Open settings</a>
+      <a class="btn primary" href="/settings">{t("projects.openSettings")}</a>
     {/if}
   </div>
 {:else}
@@ -100,7 +104,7 @@
   {#if removedProjects().length}
     <section class="section" style="margin-top: 18px;">
       <header class="section-head">
-        <h2>Removed since last scan</h2>
+        <h2>{t("projects.removedSinceScan")}</h2>
       </header>
       <div class="project-list">
         {#each removedProjects() as item (item.projectId)}
@@ -109,7 +113,7 @@
               <div class="project-id">
                 <div class="title-row">
                   <h2>{item.project}</h2>
-                  <span class="marker removed">Removed</span>
+                  <span class="marker removed">{t("common.removed")}</span>
                 </div>
                 <p class="path">{item.projectId}</p>
               </div>

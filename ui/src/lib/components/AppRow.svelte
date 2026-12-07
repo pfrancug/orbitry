@@ -107,51 +107,45 @@
 <div class="app-row" class:selected class:live={Boolean(live)} class:removed={flag === "removed"} data-locale={locale}>
   <span class="badge role role-{part.role}">{roleLabel(part.role)}</span>
 
-  <button
-    class="app-main"
-    type="button"
-    onclick={() => togglePart(part.id, live?.script ?? primary?.name)}
-  >
-    <div class="app-id">
-      <div class="app-name">
-        <span
-          class="status-dot"
-          class:on={Boolean(live)}
-          title={live ? t("projects.runningLabel") : undefined}
-          aria-label={live ? t("projects.runningLabel") : undefined}
-        ></span>
-        <strong title={part.name}>{partTitle(part)}</strong>
-        {#if part.framework && part.kind !== "swift" && part.framework !== "swift" && part.framework !== "xcode" && part.framework !== "xcodegen"}
-          <span class="muted framework-tag">{part.framework}</span>
-        {/if}
-        {#if ahkProjectHint}
-          <span class="muted framework-tag" title={ahkProjectHint}>{ahkProjectHint}</span>
-        {/if}
-        <!-- Tag order: tech (Swift) → AI → DB → deps → warning (last). -->
-        <span onclick={(event) => event.stopPropagation()} onkeydown={(event) => event.stopPropagation()} role="presentation">
-          <TechBadge kind={part.kind} />
-        </span>
-        <span onclick={(event) => event.stopPropagation()} onkeydown={(event) => event.stopPropagation()} role="presentation">
-          <AiBadge signals={aiSignals} />
-        </span>
-        {#if databases.length}
-          <span onclick={(event) => event.stopPropagation()} onkeydown={(event) => event.stopPropagation()} role="presentation">
-            <DbBadge {part} {databases} />
-          </span>
-        {/if}
-        {#if missingDeps}
-          <span onclick={(event) => event.stopPropagation()} onkeydown={(event) => event.stopPropagation()} role="presentation">
-            <DepsBadge {part} />
-          </span>
-        {/if}
-        <span onclick={(event) => event.stopPropagation()} onkeydown={(event) => event.stopPropagation()} role="presentation">
-          <WarningBadge {warnings} />
-        </span>
-        {#if flag === "new"}<span class="marker new">{t("common.new")}</span>{/if}
-        {#if flag === "removed"}<span class="marker removed">{t("common.removed")}</span>{/if}
+  <div class="app-main-wrap">
+    <button
+      class="app-main"
+      type="button"
+      onclick={() => togglePart(part.id, live?.script ?? primary?.name)}
+    >
+      <div class="app-id">
+        <div class="app-name">
+          <span
+            class="status-dot"
+            class:on={Boolean(live)}
+            title={live ? t("projects.runningLabel") : undefined}
+            aria-label={live ? t("projects.runningLabel") : undefined}
+          ></span>
+          <strong title={part.name}>{partTitle(part)}</strong>
+          {#if part.framework && part.kind !== "swift" && part.framework !== "swift" && part.framework !== "xcode" && part.framework !== "xcodegen"}
+            <span class="muted framework-tag">{part.framework}</span>
+          {/if}
+          {#if ahkProjectHint}
+            <span class="muted framework-tag" title={ahkProjectHint}>{ahkProjectHint}</span>
+          {/if}
+        </div>
       </div>
-    </div>
-  </button>
+    </button>
+    <!-- Tag order: tech (Swift) → AI → DB → deps → warning (last). Badges are
+         siblings of the row button (never nested inside it) so their own
+         toggle buttons stay keyboard-reachable. -->
+    <TechBadge kind={part.kind} />
+    <AiBadge signals={aiSignals} />
+    {#if databases.length}
+      <DbBadge {part} {databases} />
+    {/if}
+    {#if missingDeps}
+      <DepsBadge {part} />
+    {/if}
+    <WarningBadge {warnings} />
+    {#if flag === "new"}<span class="marker new">{t("common.new")}</span>{/if}
+    {#if flag === "removed"}<span class="marker removed">{t("common.removed")}</span>{/if}
+  </div>
 
   <span class="port-cell">
     <PortChips ports={ports} health={live?.health ?? null} {expected} {part} script={live?.script} />
@@ -261,6 +255,31 @@
 </div>
 
 <style>
+  /* Column 2 of the subgrid row: the toggle button shrinks to its content
+     (status + name) and the badge popovers sit beside it as siblings. */
+  .app-main-wrap {
+    grid-column: 2;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+  }
+  .app-main-wrap .app-main {
+    grid-column: auto;
+    grid-area: auto;
+    flex: 0 1 auto;
+    width: auto;
+    min-width: 0;
+  }
+  @media (max-width: 900px) {
+    .app-main-wrap {
+      grid-area: main;
+      grid-column: auto;
+    }
+    .app-main-wrap .app-main {
+      grid-area: auto;
+    }
+  }
   .script-split {
     position: relative;
     display: inline-flex;

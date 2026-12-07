@@ -54,43 +54,39 @@
 </script>
 
 <section class="project" class:open class:live={running.length > 0} class:removed={groupMarker === "removed"}>
-  <button class="project-row" type="button" onclick={ontoggle} aria-expanded={open}>
-    <span class="chevron" class:open aria-hidden="true"></span>
-    <div class="project-id">
-      <div class="title-row">
-        <h2 title={group.name}>{group.name}</h2>
-        {#if running.length > 0}
-          <span class="pulse" title={t("projects.runningLabel")} aria-label={t("projects.runningLabel")}></span>
-          <span class="run-count">{running.length}</span>
-        {/if}
-        <!-- Tag order: tech (Swift) → AI → DB → deps → warning (last). -->
-        <span onclick={(event) => event.stopPropagation()} onkeydown={(event) => event.stopPropagation()} role="presentation">
-          <TechBadge kind={techKind} />
-        </span>
-        <span onclick={(event) => event.stopPropagation()} onkeydown={(event) => event.stopPropagation()} role="presentation">
-          <AiBadge signals={aiSignals} />
-        </span>
-        {#if databases.length}
-          <span onclick={(event) => event.stopPropagation()} onkeydown={(event) => event.stopPropagation()} role="presentation">
-            <DbBadge {databases} />
-          </span>
-        {/if}
-        {#if needsInstall}
-          {@const missing = (group.parts ?? []).find((item) => isJsLike(item.kind) && !item.nodeModules)}
-          {#if missing}
-            <span onclick={(event) => event.stopPropagation()} onkeydown={(event) => event.stopPropagation()} role="presentation">
-              <DepsBadge part={missing} />
-            </span>
+  <div class="project-head">
+    <button class="project-row" type="button" onclick={ontoggle} aria-expanded={open}>
+      <span class="chevron" class:open aria-hidden="true"></span>
+      <div class="project-id">
+        <div class="title-row">
+          <h2 title={group.name}>{group.name}</h2>
+          {#if running.length > 0}
+            <span class="pulse" title={t("projects.runningLabel")} aria-label={t("projects.runningLabel")}></span>
+            <span class="run-count">{running.length}</span>
           {/if}
-        {/if}
-        <span onclick={(event) => event.stopPropagation()} onkeydown={(event) => event.stopPropagation()} role="presentation">
-          <WarningBadge {warnings} />
-        </span>
-        {#if groupMarker === "new"}<span class="marker new">{t("common.new")}</span>{/if}
-        {#if groupMarker === "removed"}<span class="marker removed">{t("common.removed")}</span>{/if}
+        </div>
+        <p class="path" title={group.path}>{shortPath(group.path)}</p>
       </div>
-      <p class="path" title={group.path}>{shortPath(group.path)}</p>
-    </div>
+    </button>
+    <span class="project-badges">
+      <!-- Tag order: tech (Swift) → AI → DB → deps → warning (last). Badges are
+           siblings of the row button (never nested inside it) so their own
+           toggle buttons stay keyboard-reachable. -->
+      <TechBadge kind={techKind} />
+      <AiBadge signals={aiSignals} />
+      {#if databases.length}
+        <DbBadge {databases} />
+      {/if}
+      {#if needsInstall}
+        {@const missing = (group.parts ?? []).find((item) => isJsLike(item.kind) && !item.nodeModules)}
+        {#if missing}
+          <DepsBadge part={missing} />
+        {/if}
+      {/if}
+      <WarningBadge {warnings} />
+      {#if groupMarker === "new"}<span class="marker new">{t("common.new")}</span>{/if}
+      {#if groupMarker === "removed"}<span class="marker removed">{t("common.removed")}</span>{/if}
+    </span>
     <div class="project-meta">
       {#if group.git}
         <span class="git" title={group.git.dirty ? t("projects.dirty") : t("projects.clean")}>
@@ -104,7 +100,7 @@
         <span class="badge quiet">v{versions[0]}</span>
       {/if}
     </div>
-  </button>
+  </div>
 
   <div class="reveal" class:open>
     <div class="reveal-inner">
@@ -135,3 +131,36 @@
     </div>
   </div>
 </section>
+
+<style>
+  /* The head row is a flex strip: the expand button shrinks to the
+     chevron + title block, badge popovers sit beside it as siblings, and
+     the meta block keeps its right alignment via margin-left: auto. */
+  .project-head {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 6px 10px;
+    min-height: 36px;
+  }
+  .project-head .project-row {
+    display: grid;
+    grid-template-columns: 16px minmax(0, 1fr);
+    flex: 0 1 auto;
+    width: auto;
+    min-width: 0;
+    min-height: 0;
+    padding: 0;
+  }
+  .project-badges {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    flex: none;
+    min-width: 0;
+  }
+  .project-head .project-meta {
+    margin-left: auto;
+    flex: none;
+  }
+</style>

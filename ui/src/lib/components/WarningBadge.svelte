@@ -19,13 +19,12 @@
 </script>
 
 {#if count}
-  <HoverPopover>
+  <HoverPopover label={title}>
     {#snippet children()}
       <span
         class="tag-badge warn-badge"
         class:danger
         class:info={!issues.length}
-        aria-label={title}
       >
         <Icon name="alert" size={11} />
         {count}

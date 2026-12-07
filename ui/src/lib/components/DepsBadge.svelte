@@ -15,9 +15,9 @@
   const installPending = $derived(isPending(part.id, "install"));
 </script>
 
-<HoverPopover>
+<HoverPopover label={title}>
   {#snippet children()}
-    <span class="tag-badge deps-badge" role="note" aria-label={title}>
+    <span class="tag-badge deps-badge">
       <Icon name="alert" size={11} />
       {t("deps.badge")}
     </span>

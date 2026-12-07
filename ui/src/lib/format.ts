@@ -39,16 +39,19 @@ export function changeSummary(diff?: Partial<ScanDiff> | null): string {
   return `${parts.join(", ")}${list ? ` — ${list}` : ""}`;
 }
 
-export function timeAgo(unix: number | null): string {
-  if (!unix) return "recently";
+export function timeAgo(
+  unix: number | null,
+  translate: (key: string, vars?: Record<string, string | number>) => string,
+): string {
+  if (!unix) return translate("chrome.justNow");
   const seconds = Math.max(0, Math.floor(Date.now() / 1000 - unix));
-  if (seconds < 60) return "just now";
+  if (seconds < 60) return translate("chrome.justNow");
   const minutes = Math.floor(seconds / 60);
-  if (minutes < 60) return `${minutes}m ago`;
+  if (minutes < 60) return translate("chrome.ageMinutes", { count: minutes });
   const hours = Math.floor(minutes / 60);
-  if (hours < 24) return `${hours}h ago`;
+  if (hours < 24) return translate("chrome.ageHours", { count: hours });
   const days = Math.floor(hours / 24);
-  if (days < 14) return `${days}d ago`;
+  if (days < 14) return translate("chrome.ageDays", { count: days });
   return new Date(unix * 1000).toLocaleDateString();
 }
 
@@ -315,11 +318,15 @@ function dedupePorts(ports: PortInfo[]): PortInfo[] {
   return out;
 }
 
-export function healthLabel(health: HealthInfo | undefined): string {
-  if (!health || health.status === "unknown") return "idle";
-  if (health.status === "ok") return "healthy";
-  if (health.status === "fail") return "down";
-  return "no port";
+export function healthLabel(
+  health: HealthInfo | undefined | null,
+  translate: (key: string, vars?: Record<string, string | number>) => string,
+): string {
+  if (!health) return translate("panel.status.idle");
+  if (health.status === "unknown") return translate("health.unknown");
+  if (health.status === "ok") return translate("health.ok");
+  if (health.status === "fail") return translate("health.fail");
+  return translate("health.noPort");
 }
 
 export function groupNameFor(partId: string, groups: RepoGroup[]): string {

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { onDestroy, onMount } from "svelte";
   import {
     appAutostartEnabled,
     appAutostartScript,
@@ -41,6 +42,7 @@
     closePanel,
     isPending,
     latestRun,
+    restorePanelFocus,
     restartScript,
     runningFor,
     runState,
@@ -74,10 +76,30 @@
     return defaultAutostartScript(part)?.name ?? autostartCandidates[0]?.name ?? null;
   });
   let tab = $state<"details" | "logs">("details");
+  let closeButton = $state<HTMLButtonElement | undefined>(undefined);
+  let seenPartId: string | null = null;
+
+  onMount(() => {
+    closeButton?.focus();
+  });
+
+  onDestroy(() => {
+    // Safety net for unmount paths that bypass closePanel (e.g. the layout
+    // switching to the mobile shell); closePanel itself already restores
+    // focus on the X / Escape / toggle paths, making this a no-op there.
+    restorePanelFocus();
+  });
 
   $effect(() => {
-    // Keep the chosen tab when switching apps; reset only when the panel has no part.
-    if (!part) tab = "details";
+    const partId = part?.id ?? null;
+    if (!partId) {
+      tab = "details";
+      seenPartId = null;
+      return;
+    }
+    // Reset to Details when the shown part changes while the panel stays open.
+    if (seenPartId !== null && seenPartId !== partId) tab = "details";
+    seenPartId = partId;
   });
 
   const scriptName = $derived.by(() => {
@@ -165,21 +187,21 @@
   }
 </script>
 
-<aside class="control-panel" aria-label={t("panel.title")} data-locale={locale}>
+<aside class="control-panel" aria-labelledby="control-panel-title" data-locale={locale}>
   <header class="panel-head">
     <div>
       {#if part}
         <div class="title-row">
           <span class="badge role role-{part.role}">{roleLabel(part.role)}</span>
-          <h2 title={part.name}>{partTitle(part)}</h2>
+          <h2 id="control-panel-title" title={part.name}>{partTitle(part)}</h2>
         </div>
         <p class="path" title={part.path}>{shortPath(part.path)}</p>
       {:else}
-        <h2>{t("panel.title")}</h2>
+        <h2 id="control-panel-title">{t("panel.title")}</h2>
         <p class="path">{t("panel.pick")}</p>
       {/if}
     </div>
-    <button class="icon-btn ghost" type="button" onclick={closePanel} title={t("panel.close")} aria-label={t("panel.close")}>
+    <button bind:this={closeButton} class="icon-btn ghost" type="button" onclick={closePanel} title={t("panel.close")} aria-label={t("panel.close")}>
       <Icon name="close" />
     </button>
   </header>
@@ -191,21 +213,25 @@
   {:else}
     <div class="panel-tabs" role="tablist">
       <button
+        id="control-panel-tab-details"
         class="panel-tab"
         class:active={tab === "details"}
         type="button"
         role="tab"
         aria-selected={tab === "details"}
+        aria-controls="control-panel-panel-details"
         onclick={() => (tab = "details")}
       >
         {t("panel.tab.details")}
       </button>
       <button
+        id="control-panel-tab-logs"
         class="panel-tab"
         class:active={tab === "logs"}
         type="button"
         role="tab"
         aria-selected={tab === "logs"}
+        aria-controls="control-panel-panel-logs"
         onclick={() => (tab = "logs")}
       >
         {t("panel.tab.logs")}
@@ -213,7 +239,7 @@
     </div>
 
     {#if tab === "details"}
-      <div class="panel-body">
+      <div class="panel-body" role="tabpanel" id="control-panel-panel-details" aria-labelledby="control-panel-tab-details">
         <div class="panel-meta">
           {#if part.version}<span class="badge quiet">v{part.version}</span>{/if}
           {#if part.framework}<span class="badge framework">{part.framework}</span>{/if}
@@ -224,7 +250,7 @@
             </span>
           {/if}
           <span class="build" class:ok={part.build?.built} title={part.build?.stale ? t("build.stale") : undefined}>
-            {part.build?.built ? t("build.ready", { time: timeAgo(part.build.lastBuiltAt) }) : t("build.missing")}
+            {part.build?.built ? t("build.ready", { time: timeAgo(part.build.lastBuiltAt, t) }) : t("build.missing")}
             {#if part.build?.built && part.build.stale} · {t("build.stale")}{/if}
           </span>
         </div>
@@ -320,7 +346,7 @@
                   disabled={pending}
                   onclick={() => scriptName && stopScript(part.id, scriptName)}
                 >
-                  <Icon name="stop" size={12} /> {t("script.stop")}
+                  <Icon name="stop" size={12} /> {pending ? t("script.stopping") : t("script.stop")}
                 </button>
                 <span title={startBlocked ?? t("script.restart")}>
                   <button
@@ -330,7 +356,7 @@
                     title={startBlocked ?? t("script.restart")}
                     onclick={() => scriptName && restartScript(part.id, scriptName, dash.groups)}
                   >
-                    <Icon name="restart" size={14} /> {t("script.restart")}
+                    <Icon name="restart" size={14} /> {pending ? t("script.restarting") : t("script.restart")}
                   </button>
                 </span>
               {:else}
@@ -342,7 +368,7 @@
                     title={startBlocked ?? t("script.start")}
                     onclick={() => scriptName && startScript(part.id, scriptName, dash.groups)}
                   >
-                    <Icon name="play" size={12} /> {t("script.start")}
+                    <Icon name="play" size={12} /> {pending ? t("script.starting") : t("script.start")}
                   </button>
                 </span>
               {/if}
@@ -374,7 +400,7 @@
             <span class="log-status status-{current?.status ?? 'idle'}">{statusLabel(current)}</span>
             <PortChips {ports} health={health ?? null} {expected} {part} script={scriptName} />
             <span class="health health-{health?.status ?? 'unknown'}" title={health?.url ?? ""}>
-              {healthLabel(health)}
+              {healthLabel(health, t)}
             </span>
             {#if current?.pid}
               <span class="muted">pid {current.pid}</span>
@@ -418,7 +444,7 @@
         {/if}
       </div>
     {:else}
-      <div class="panel-body panel-logs-tab">
+      <div class="panel-body panel-logs-tab" role="tabpanel" id="control-panel-panel-logs" aria-labelledby="control-panel-tab-logs">
         <LogViewer runId={current?.id ?? null} />
       </div>
     {/if}
@@ -486,7 +512,7 @@
     align-items: center;
     gap: 0.55rem;
     margin: 0;
-    font-size: 12px;
+    font-size: var(--font-size-sm);
     cursor: pointer;
     user-select: none;
   }
@@ -517,7 +543,7 @@
     padding: 8px 12px;
     color: var(--muted);
     font: inherit;
-    font-size: 12px;
+    font-size: var(--font-size-sm);
     font-weight: 650;
     letter-spacing: 0.04em;
     text-transform: uppercase;
@@ -549,7 +575,7 @@
   }
   .panel-section h3 {
     margin: 0 0 8px;
-    font-size: 11px;
+    font-size: var(--font-size-xs);
     font-weight: 650;
     letter-spacing: 0.06em;
     text-transform: uppercase;
@@ -571,7 +597,7 @@
     min-width: 0;
   }
   .preview-label {
-    font-size: 10px;
+    font-size: var(--font-size-xs);
     font-weight: 650;
     letter-spacing: 0.06em;
     text-transform: uppercase;
@@ -590,24 +616,19 @@
   .preview-command code,
   .preview-cwd {
     font-family: var(--mono, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace);
-    font-size: 12px;
+    font-size: var(--font-size-sm);
   }
   .preview-cwd {
     display: block;
     overflow-wrap: anywhere;
   }
-  .preview-source { font-size: 12px; color: var(--text); }
+  .preview-source { font-size: var(--font-size-sm); color: var(--text); }
   .panel-footer {
     flex: 0 0 auto;
     margin-top: auto;
     padding: 12px 16px 16px;
     border-top: 1px solid var(--line);
     background: rgba(11, 11, 16, 0.96);
-  }
-  .panel-footer .open-actions {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 8px;
   }
   .db-panel-list {
     list-style: none;
@@ -621,7 +642,7 @@
     flex-wrap: wrap;
     align-items: baseline;
     gap: 6px 10px;
-    font-size: 12px;
+    font-size: var(--font-size-sm);
     min-width: 0;
   }
   .db-engine {
@@ -640,6 +661,6 @@
   .db-source {
     margin-left: auto;
     color: var(--muted);
-    font-size: 11px;
+    font-size: var(--font-size-xs);
   }
 </style>

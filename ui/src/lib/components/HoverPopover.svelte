@@ -1,3 +1,7 @@
+<script module lang="ts">
+  let seq = 0;
+</script>
+
 <script lang="ts">
   import type { Snippet } from "svelte";
 
@@ -5,15 +9,22 @@
     children,
     content,
     disabled = false,
+    label = undefined,
   }: {
     children: Snippet;
     content: Snippet;
     disabled?: boolean;
+    /** Accessible name for the trigger button (and the dialog). */
+    label?: string;
   } = $props();
 
-  let trigger = $state<HTMLSpanElement | undefined>(undefined);
+  const popoverId = `hover-popover-${++seq}`;
+
+  let root = $state<HTMLSpanElement | undefined>(undefined);
+  let trigger = $state<HTMLButtonElement | undefined>(undefined);
   let layer = $state<HTMLDivElement | undefined>(undefined);
   let open = $state(false);
+  let pinned = $state(false);
   let placed = $state({ top: 0, left: 0, maxHeight: 240 });
   let hideTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -63,6 +74,7 @@
   }
 
   function hideSoon() {
+    if (pinned) return;
     cancelHide();
     hideTimer = setTimeout(() => {
       open = false;
@@ -70,56 +82,128 @@
     }, 160);
   }
 
+  function close(refocus = false) {
+    pinned = false;
+    open = false;
+    cancelHide();
+    if (refocus) trigger?.focus();
+  }
+
+  function togglePinned(event: MouseEvent) {
+    event.stopPropagation();
+    if (pinned) {
+      close();
+      return;
+    }
+    pinned = true;
+    show();
+  }
+
+  function onFocusOut(event: FocusEvent) {
+    const next = event.relatedTarget as Node | null;
+    if (root && next && root.contains(next)) return;
+    hideSoon();
+  }
+
+  function onRootKeyDown(event: KeyboardEvent) {
+    if (event.key === "Escape" && open) {
+      event.stopPropagation();
+      close(true);
+    }
+  }
+
   $effect(() => {
     if (!open) return;
     place();
     const onScroll = () => place();
     const onResize = () => place();
+    const onPointerDown = (event: PointerEvent) => {
+      const target = event.target;
+      if (target instanceof Node && root?.contains(target)) return;
+      close();
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape" && open) close(true);
+    };
     window.addEventListener("scroll", onScroll, true);
     window.addEventListener("resize", onResize);
+    document.addEventListener("pointerdown", onPointerDown);
+    document.addEventListener("keydown", onKeyDown);
     return () => {
       window.removeEventListener("scroll", onScroll, true);
       window.removeEventListener("resize", onResize);
+      document.removeEventListener("pointerdown", onPointerDown);
+      document.removeEventListener("keydown", onKeyDown);
     };
   });
 
   $effect(() => () => cancelHide());
 </script>
 
-<span
-  class="hover-popover-trigger"
-  bind:this={trigger}
-  onmouseenter={show}
-  onmouseleave={hideSoon}
-  onfocusin={show}
-  onfocusout={(event) => {
-    const next = event.relatedTarget as Node | null;
-    if (layer && next && layer.contains(next)) return;
-    hideSoon();
-  }}
-  role="presentation"
->
-  {@render children()}
-</span>
+<span class="hover-popover" bind:this={root}>
+  <button
+    class="hover-popover-trigger"
+    type="button"
+    bind:this={trigger}
+    {disabled}
+    aria-label={label}
+    aria-expanded={open}
+    aria-haspopup="dialog"
+    aria-describedby={popoverId}
+    onclick={togglePinned}
+    onmouseenter={show}
+    onmouseleave={hideSoon}
+    onfocusin={show}
+    onfocusout={onFocusOut}
+    onkeydown={onRootKeyDown}
+  >
+    {@render children()}
+  </button>
 
-{#if open}
   <div
+    id={popoverId}
     class="hover-popover-layer"
     bind:this={layer}
     style={`top:${placed.top}px;left:${placed.left}px;max-height:${placed.maxHeight}px`}
     onmouseenter={show}
     onmouseleave={hideSoon}
-    role="tooltip"
+    onfocusin={show}
+    onfocusout={onFocusOut}
+    onkeydown={onRootKeyDown}
+    role="dialog"
+    aria-label={label}
+    tabindex="-1"
+    hidden={!open}
   >
     {@render content()}
   </div>
-{/if}
+</span>
 
 <style>
+  .hover-popover {
+    display: inline-flex;
+    align-items: center;
+    position: relative;
+  }
   .hover-popover-trigger {
     display: inline-flex;
     align-items: center;
     position: relative;
+    padding: 0;
+    margin: 0;
+    border: 0;
+    background: transparent;
+    color: inherit;
+    font: inherit;
+    cursor: pointer;
+  }
+  .hover-popover-trigger:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+    border-radius: 999px;
+  }
+  .hover-popover-trigger:disabled {
+    cursor: default;
   }
   .hover-popover-layer {
     position: fixed;
@@ -141,5 +225,8 @@
     text-transform: none;
     white-space: normal;
     font-size: 12px;
+  }
+  .hover-popover-layer[hidden] {
+    display: none;
   }
 </style>

@@ -227,16 +227,14 @@
               <td>
                 <button class="linkish" type="button" onclick={() => inspect(run)}>
                   {partLabel(run)}
-                  <span onclick={(event) => event.stopPropagation()} onkeydown={(event) => event.stopPropagation()} role="presentation">
-                    <WarningBadge {warnings} />
-                  </span>
                 </button>
+                <WarningBadge {warnings} />
               </td>
               <td><span class="badge quiet">{run.script}</span></td>
               <td>
                 <span class="health-cell health-{run.health?.status ?? 'unknown'}">
                   <span class="status-dot" class:on={run.health?.status === "ok"} class:fail={run.health?.status === "fail"}></span>
-                  {healthLabel(run.health)}
+                  {healthLabel(run.health, t)}
                 </span>
               </td>
               <td>

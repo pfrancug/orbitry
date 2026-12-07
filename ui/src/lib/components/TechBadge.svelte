@@ -15,9 +15,9 @@
 </script>
 
 {#if isSwift}
-  <HoverPopover>
+  <HoverPopover label={title || label}>
     {#snippet children()}
-      <span class="tag-badge tech-badge tech-swift" role="note" aria-label={title || label}>
+      <span class="tag-badge tech-badge tech-swift">
         {label}
       </span>
     {/snippet}

@@ -44,9 +44,9 @@
 </script>
 
 {#if items.length}
-  <HoverPopover>
+  <HoverPopover label={title}>
     {#snippet children()}
-      <span class="tag-badge db-badge" role="note" aria-label={title}>
+      <span class="tag-badge db-badge">
         <Icon name="db" size={11} />
         {label}
       </span>

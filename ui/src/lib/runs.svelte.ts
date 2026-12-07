@@ -248,10 +248,33 @@ export function latestRun(partId: string, script?: string | null): Run | undefin
   );
 }
 
+/** Element that opened the details panel; focus returns to it on close. */
+let panelTriggerElementRef: HTMLElement | null = null;
+
+function recordPanelTrigger() {
+  if (typeof document === "undefined") return;
+  const active = document.activeElement;
+  if (active instanceof HTMLElement && active !== document.body) {
+    panelTriggerElementRef = active;
+  }
+}
+
+export function panelTriggerElement(): HTMLElement | null {
+  return panelTriggerElementRef;
+}
+
+/** Return focus to the recorded panel trigger, if it is still in the document. */
+export function restorePanelFocus() {
+  const trigger = panelTriggerElementRef;
+  panelTriggerElementRef = null;
+  if (trigger?.isConnected) trigger.focus();
+}
+
 export function closePanel() {
   runState.panelOpen = false;
   runState.selectedPartId = null;
   runState.selectedScript = null;
+  restorePanelFocus();
 }
 
 export function setPanelOpen(open: boolean) {
@@ -263,6 +286,10 @@ export function setPanelOpen(open: boolean) {
 }
 
 export function selectPart(partId: string, script?: string, openPanel = true) {
+  // Record the opener only on the closed -> open transition, so in-panel
+  // reselection (script picker, start/stop flows) never overwrites it.
+  const opening = openPanel && !runState.panelOpen;
+  if (opening) recordPanelTrigger();
   runState.selectedPartId = partId;
   if (script) {
     runState.selectedScript = script;
@@ -276,7 +303,9 @@ export function selectPart(partId: string, script?: string, openPanel = true) {
   if (openPanel) runState.panelOpen = true;
 }
 
-/** Select an app, or close the panel if this app is already selected and open. */
+/** Select an app, or close the panel if this app is already selected and open.
+ * Opening goes through selectPart, which records the panel trigger; closing
+ * goes through closePanel, which restores focus to it. */
 export function togglePart(partId: string, script?: string) {
   const samePart = runState.selectedPartId === partId;
   const sameScript = !script || script === runState.selectedScript;

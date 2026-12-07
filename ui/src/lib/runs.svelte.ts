@@ -382,15 +382,21 @@ async function withPending(partId: string, script: string, work: () => Promise<v
   }
 }
 
-function remember(partId: string, script: string, groups: RepoGroup[]) {
+function remember(partId: string, script: string, groups: RepoGroup[], at?: number) {
   const partName =
     groups.flatMap((group) => group.parts).find((part) => part.id === partId)?.name ?? partId;
-  rememberRecent({
-    partId,
-    partName,
-    groupName: groupNameFor(partId, groups),
-    script,
-  });
+  // Stamp recency at launch (the run's server startedAt), not at the moment
+  // the start response returns, so running scripts are "recently used" from
+  // launch with the same semantics as completed runs.
+  rememberRecent(
+    {
+      partId,
+      partName,
+      groupName: groupNameFor(partId, groups),
+      script,
+    },
+    at,
+  );
 }
 
 export async function toggleScript(partId: string, script: string, groups: RepoGroup[] = []) {
@@ -410,7 +416,7 @@ export async function toggleScript(partId: string, script: string, groups: RepoG
     } else {
       const run = await startRun(partId, script);
       upsertRun(run);
-      remember(partId, script, groups);
+      remember(partId, script, groups, run.startedAt);
       selectPart(partId, script, runState.panelOpen);
       openRun(run.id, runState.panelOpen);
     }
@@ -422,7 +428,7 @@ export async function startInstall(partId: string, groups: RepoGroup[] = []) {
   await withPending(partId, "install", async () => {
     const run = await requestInstall(partId);
     upsertRun(run);
-    remember(partId, "install", groups);
+    remember(partId, "install", groups, run.startedAt);
     selectPart(partId, "install", runState.panelOpen);
     openRun(run.id, runState.panelOpen);
   });
@@ -438,7 +444,7 @@ export async function startScript(partId: string, script: string, groups: RepoGr
   await withPending(partId, script, async () => {
     const run = await startRun(partId, script);
     upsertRun(run);
-    remember(partId, script, groups);
+    remember(partId, script, groups, run.startedAt);
     selectPart(partId, script, runState.panelOpen);
     openRun(run.id, runState.panelOpen);
   });
@@ -474,7 +480,7 @@ export async function restartScript(partId: string, script: string, groups: Repo
     if (stopped) upsertRun(stopped);
     const run = await startRun(partId, script);
     upsertRun(run);
-    remember(partId, script, groups);
+    remember(partId, script, groups, run.startedAt);
     selectPart(partId, script, runState.panelOpen);
     openRun(run.id, runState.panelOpen);
   });

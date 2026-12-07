@@ -28,7 +28,12 @@ function readJson<T>(key: string, fallback: T): T {
 export function loadRecent(): RecentScript[] {
   const items = readJson<RecentScript[]>(RECENT_KEY, []);
   if (!Array.isArray(items)) return [];
-  return items.slice(0, MAX_RECENT);
+  // Display order is recency order: newest stamp first. Poll-stamped running
+  // scripts keep their launch time, so a long-running script first observed
+  // after a reload slots into its true position instead of jumping to front.
+  return [...items]
+    .sort((a, b) => (Number.isFinite(b?.at) ? b.at : 0) - (Number.isFinite(a?.at) ? a.at : 0))
+    .slice(0, MAX_RECENT);
 }
 
 export function rememberRecent(entry: Omit<RecentScript, "at">, at: number = Date.now()): RecentScript[] {
@@ -36,7 +41,9 @@ export function rememberRecent(entry: Omit<RecentScript, "at">, at: number = Dat
   const next = [
     { ...entry, at: stamp },
     ...loadRecent().filter((item) => item.partId !== entry.partId || item.script !== entry.script),
-  ].slice(0, MAX_RECENT);
+  ]
+    .sort((a, b) => b.at - a.at)
+    .slice(0, MAX_RECENT);
   try {
     localStorage.setItem(RECENT_KEY, JSON.stringify(next));
   } catch {

@@ -1,4 +1,4 @@
-use std::net::SocketAddr;
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
@@ -66,8 +66,11 @@ struct AppState {
     update: UpdateService,
     shutdown: Shutdown,
     port: u16,
-    /// True when this process bound 0.0.0.0 (LAN). Bind changes need a restart.
+    /// True when this process bound private LAN addresses (plus loopback).
+    /// Bind changes need a restart.
     lan_bound: bool,
+    /// Bound addresses accepted as Host/Origin (loopback + private LAN).
+    allowed_ips: Vec<IpAddr>,
     auth: Arc<AuthState>,
     metrics: MetricsHub,
     startup_autostart: AtomicBool,
@@ -108,7 +111,7 @@ struct ConfigResponse {
     lan_password_set: bool,
     /// Private IPv4 dashboard URLs for this machine.
     lan_urls: Vec<String>,
-    /// Whether this process is currently bound for LAN (0.0.0.0).
+    /// Whether this process is currently bound to private LAN addresses.
     lan_bound: bool,
     /// True when saved LAN preference differs from the live bind — restart Orbitry.
     lan_restart_required: bool,
@@ -206,7 +209,51 @@ async fn serve(
             warnings: Vec::new(),
         }
     };
-    let lan_bound = config.lan_bind_enabled();
+    // Bind loopback always; when LAN access is enabled, also bind each
+    // private (RFC1918) interface address. Never bind 0.0.0.0: public
+    // interfaces stay unbound, and LAN access with no private interface
+    // falls back to loopback only with a clear log line.
+    let lan_pref = config.lan_bind_enabled();
+    let private_addrs = if lan_pref {
+        lan::private_ipv4_addrs()
+    } else {
+        Vec::new()
+    };
+    if lan_pref && private_addrs.is_empty() {
+        eprintln!(
+            "orbitry: LAN access is enabled but no private IPv4 interface address was found; \
+             refusing to bind non-private interfaces - listening on loopback only"
+        );
+    }
+    let mut listeners: Vec<(Ipv4Addr, tokio::net::TcpListener)> = Vec::new();
+    let loopback_addr = SocketAddr::from(([127, 0, 0, 1], port));
+    match tokio::net::TcpListener::bind(loopback_addr).await {
+        Ok(listener) => listeners.push((Ipv4Addr::LOCALHOST, listener)),
+        Err(err) => {
+            let message = if err.kind() == std::io::ErrorKind::AddrInUse {
+                "already-bound".to_string()
+            } else {
+                format!("bind {loopback_addr}: {err}")
+            };
+            let _ = ready.send(Err(message));
+            return Err(format!("bind {loopback_addr}: {err}"));
+        }
+    }
+    for ip in &private_addrs {
+        let addr = SocketAddr::from((*ip, port));
+        match tokio::net::TcpListener::bind(addr).await {
+            Ok(listener) => listeners.push((*ip, listener)),
+            Err(err) => {
+                eprintln!("orbitry: LAN bind {addr} failed: {err} (skipping this address)");
+            }
+        }
+    }
+    let lan_bound = listeners.len() > 1;
+    let mut allowed_ips: Vec<IpAddr> = listeners
+        .iter()
+        .map(|(ip, _)| IpAddr::V4(*ip))
+        .collect();
+    allowed_ips.push(IpAddr::V6(std::net::Ipv6Addr::LOCALHOST));
     let auth = Arc::new(AuthState::new(&config_path));
     let (scan_progress_tx, _) = broadcast::channel(64);
     let state = Arc::new(AppState {
@@ -219,6 +266,7 @@ async fn serve(
         shutdown: shutdown.clone(),
         port,
         lan_bound,
+        allowed_ips,
         auth,
         metrics,
         startup_autostart: AtomicBool::new(true),
@@ -265,34 +313,14 @@ async fn serve(
         ))
         .with_state(state.clone());
 
-    let addr = if lan_bound {
-        SocketAddr::from(([0, 0, 0, 0], port))
-    } else {
-        SocketAddr::from(([127, 0, 0, 1], port))
-    };
-    let listener = match tokio::net::TcpListener::bind(addr).await {
-        Ok(listener) => listener,
-        Err(err) => {
-            let message = if err.kind() == std::io::ErrorKind::AddrInUse {
-                "already-bound".to_string()
-            } else {
-                format!("bind {addr}: {err}")
-            };
-            let _ = ready.send(Err(message));
-            return Err(format!("bind {addr}: {err}"));
-        }
-    };
-
     if let Err(err) = instance::write(port) {
         let _ = ready.send(Err(err.clone()));
         return Err(err);
     }
     let _ = ready.send(Ok(port));
     println!("Orbitry is running at {}", instance::dashboard_url(port));
-    if lan_bound {
-        for url in lan::lan_urls(port) {
-            println!("Orbitry LAN: {url}");
-        }
+    for (ip, _) in listeners.iter().filter(|(ip, _)| !ip.is_loopback()) {
+        println!("Orbitry LAN: http://{ip}:{port}");
     }
     start_scan(Arc::clone(&state));
     start_models_scan(Arc::clone(&state));
@@ -300,29 +328,75 @@ async fn serve(
     spawn_update_checker(Arc::clone(&state));
     spawn_live_refresh(Arc::clone(&state));
 
-    let shutdown_manager = Arc::clone(&manager);
-    let shutdown_flag = shutdown.clone();
-    axum::serve(
-        listener,
-        router.into_make_service_with_connect_info::<SocketAddr>(),
-    )
-        .with_graceful_shutdown(async move {
-            tokio::select! {
-                _ = shutdown_flag.wait() => {}
-                _ = os_shutdown_signal() => {
-                    shutdown_flag.request_quit();
+    // One shutdown trigger for every bound listener; the cleanup (stop apps
+    // or leave them for an update, clear the instance file) runs exactly once.
+    let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
+    let trigger_flag = shutdown.clone();
+    tokio::spawn(async move {
+        tokio::select! {
+            _ = trigger_flag.wait() => {}
+            _ = os_shutdown_signal() => {
+                trigger_flag.request_quit();
+            }
+        }
+        let _ = shutdown_tx.send(true);
+    });
+    let cleanup_done = Arc::new(AtomicBool::new(false));
+    let mut server_handles = Vec::new();
+    for (_ip, listener) in listeners {
+        let mut shutdown_rx = shutdown_rx.clone();
+        let cleanup_done = Arc::clone(&cleanup_done);
+        let shutdown_flag = shutdown.clone();
+        let shutdown_manager = Arc::clone(&manager);
+        let service = router
+            .clone()
+            .into_make_service_with_connect_info::<SocketAddr>();
+        server_handles.push(tokio::spawn(async move {
+            axum::serve(listener, service)
+                .with_graceful_shutdown(async move {
+                    loop {
+                        if *shutdown_rx.borrow() {
+                            break;
+                        }
+                        if shutdown_rx.changed().await.is_err() {
+                            break;
+                        }
+                    }
+                    if !cleanup_done.swap(true, Ordering::SeqCst) {
+                        if shutdown_flag.stops_apps() {
+                            eprintln!("orbitry: shutting down, stopping child processes");
+                            shutdown_manager.stop_all().await;
+                        } else {
+                            eprintln!(
+                                "orbitry: restarting for update, leaving managed apps running"
+                            );
+                        }
+                        instance::clear();
+                    }
+                })
+                .await
+        }));
+    }
+    let mut first_err: Option<String> = None;
+    for handle in server_handles {
+        match handle.await {
+            Ok(Ok(())) => {}
+            Ok(Err(err)) => {
+                if first_err.is_none() {
+                    first_err = Some(format!("server: {err}"));
                 }
             }
-            if shutdown_flag.stops_apps() {
-                eprintln!("orbitry: shutting down, stopping child processes");
-                shutdown_manager.stop_all().await;
-            } else {
-                eprintln!("orbitry: restarting for update, leaving managed apps running");
+            Err(err) => {
+                if first_err.is_none() {
+                    first_err = Some(format!("server task: {err}"));
+                }
             }
-            instance::clear();
-        })
-        .await
-        .map_err(|err| format!("server: {err}"))
+        }
+    }
+    match first_err {
+        Some(err) => Err(err),
+        None => Ok(()),
+    }
 }
 
 async fn os_shutdown_signal() {
@@ -1294,6 +1368,15 @@ async fn auth_middleware(
     req: Request,
     next: Next,
 ) -> Response {
+    // Host/Origin allowlist first (also for loopback peers): only loopback,
+    // localhost, and bound private addresses pass; anything else is a 403
+    // with no state change. Covers HTTP and WebSocket upgrades alike.
+    if !lan::host_header_allowed(req.headers(), state.port, &state.allowed_ips) {
+        return (StatusCode::FORBIDDEN, "Forbidden host.").into_response();
+    }
+    if !lan::origin_header_allowed(req.headers(), state.port, &state.allowed_ips) {
+        return (StatusCode::FORBIDDEN, "Forbidden origin.").into_response();
+    }
     if is_loopback(&addr) {
         return next.run(req).await;
     }

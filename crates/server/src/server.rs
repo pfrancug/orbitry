@@ -17,13 +17,14 @@ use orbitry_core::{
     clamp_log_limit_mb, config_fingerprint, diff_groups,
     evaluate_warnings, export_cache, group_projects, load_config, paths_equal,
     empty_models_inventory, load_models_cache, load_scan_cache, models_cache_path, now_ms,
-    prune_autostart_apps, refresh_compose, resolve_autostart_script, run_app_autostart,
+    prune_autostart_apps, refresh_compose, resolve_autostart_entries, run_app_autostart,
     run_compose_action, compose_logs, save_config, save_models_cache, save_scan_cache,
     scan_cache_path, scan_models_with_sink, scan_with_progress, set_autostart_enabled,
     static_compose_projects, validate_compose_service,
-    AhkStatus, AppAutostartReport, AutostartApp, AutostartStatus, BridgeStatus, ComposeAction,
-    ComposeProject, Config, ConfigBridgeMode, ListeningSnapshot, MetricsHub, MetricsSnapshot,
-    ModelsInventory, ModelsScanState, OpenInTargets, PortOverride, ProcessManager, Project,
+    AhkStatus, AppAutostartReport, AutostartApp, AutostartEntryResolution, AutostartStatus,
+    BridgeStatus, ComposeAction, ComposeProject, Config, ConfigBridgeMode, ListeningSnapshot,
+    MetricsHub, MetricsSnapshot, ModelsInventory, ModelsScanState, OpenInTargets, PortOverride,
+    ProcessManager, Project,
     RepoGroup, Run, RunStatus, ScanAreaState, ScanProgress, SCANNER_VERSION, ScanCache,
     ScanDiff, ScanState, ScanStatus, StartError, Subscription, Warning,
 };
@@ -1161,6 +1162,8 @@ fn validate_autostart_apps(state: &AppState, config: &mut Config) -> Result<(), 
         .map(|inventory| inventory.groups.clone())
         .unwrap_or_default();
     if groups.is_empty() {
+        // No inventory to verify against: keep the historical policy —
+        // bare entries need an explicit script, named entries pass unverified.
         for entry in &config.autostart_apps {
             if entry.script.trim().is_empty() {
                 return Err(
@@ -1172,31 +1175,40 @@ fn validate_autostart_apps(state: &AppState, config: &mut Config) -> Result<(), 
         return Ok(());
     }
     let mut resolved = Vec::new();
-    for entry in &config.autostart_apps {
-        let Some(part) = groups
-            .iter()
-            .flat_map(|group| group.parts.iter())
-            .find(|part| paths_equal(&part.id, &entry.part_id))
-        else {
-            return Err(format!(
-                "Autostart app was not found in the latest scan: {}",
-                entry.part_id
-            ));
-        };
-        if part.scripts.is_empty() {
-            return Err(format!(
-                "Autostart is not available for '{}' — it has no runnable scripts.",
-                part.name
-            ));
+    for (entry, resolution) in config
+        .autostart_apps
+        .iter()
+        .zip(resolve_autostart_entries(&config.autostart_apps, &groups))
+    {
+        match resolution {
+            AutostartEntryResolution::Resolved(app) => resolved.push(app),
+            AutostartEntryResolution::MissingPart => {
+                return Err(format!(
+                    "Autostart app was not found in the latest scan: {}",
+                    entry.part_id
+                ));
+            }
+            AutostartEntryResolution::NoRunnableScripts { part_name } => {
+                return Err(format!(
+                    "Autostart is not available for '{part_name}' — it has no runnable scripts."
+                ));
+            }
+            AutostartEntryResolution::NoRunKindScript { part_name } => {
+                return Err(format!(
+                    "Autostart is not available for '{part_name}' — it has no run scripts."
+                ));
+            }
+            AutostartEntryResolution::ScriptNotFound { script, part_name } => {
+                return Err(format!(
+                    "Autostart script '{script}' was not found on '{part_name}'."
+                ));
+            }
+            AutostartEntryResolution::ScriptNotRunKind { script, part_name } => {
+                return Err(format!(
+                    "Autostart script '{script}' on '{part_name}' is not a run script."
+                ));
+            }
         }
-        let Some(script) = resolve_autostart_script(part, &entry.script) else {
-            return Err(format!(
-                "Autostart script '{}' was not found on '{}'.",
-                entry.script.trim(),
-                part.name
-            ));
-        };
-        resolved.push(AutostartApp::new(part.id.clone(), script.name.clone()));
     }
     config.autostart_apps = resolved;
     config.normalize_autostart_apps();

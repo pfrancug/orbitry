@@ -719,7 +719,7 @@ a { text-decoration: none; }
 
 .path { margin: 2px 0 0; font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
-.project-meta, .panel-meta, .panel-status {
+.project-meta, .panel-meta {
   display: flex;
   align-items: center;
   gap: 10px;
@@ -971,7 +971,11 @@ a { text-decoration: none; }
 }
 
 .panel-actions { display: flex; gap: 8px; flex-wrap: wrap; }
-.panel-status { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; font-size: 12px; }
+.panel-status { margin: 0; display: grid; gap: 6px; font-size: var(--font-size-sm); }
+.panel-status-row { display: grid; grid-template-columns: 88px minmax(0, 1fr); gap: 10px; align-items: baseline; }
+.panel-status dt { color: var(--muted); font-size: var(--font-size-xs); font-weight: 650; letter-spacing: 0.06em; text-transform: uppercase; }
+.panel-status dd { margin: 0; min-width: 0; }
+.panel-status .port-chips { flex-wrap: wrap; }
 
 .panel-empty {
   margin: 24px 16px;

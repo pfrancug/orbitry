@@ -12,6 +12,15 @@ pub enum ScriptKind {
     Other,
 }
 
+impl ScriptKind {
+    /// Run kinds are the scripts that start the app (dev/preview). Build and
+    /// other scripts are listed so the user can run them manually, but they
+    /// are never eligible for autostart or as the default run action.
+    pub fn is_run_kind(self) -> bool {
+        matches!(self, Self::Dev | Self::Preview)
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum ScriptScope {

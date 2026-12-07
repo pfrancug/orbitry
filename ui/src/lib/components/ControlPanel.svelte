@@ -255,46 +255,49 @@
           </span>
         </div>
 
-        {#if canAutostart}
-          <section class="panel-section" data-autostart-section>
-            <h3>{t("panel.autostart")}</h3>
-            <label class="panel-autostart" class:off={!systemOn} title={autoTitle}>
-              <input
-                type="checkbox"
-                checked={autoOn}
-                disabled={!systemOn || !part}
-                aria-label={t("autostart.appFull")}
-                onchange={(event) =>
-                  part &&
-                  setAppAutostart(
-                    part.id,
-                    event.currentTarget.checked,
-                    autoScript ?? undefined,
-                  )}
-              />
-              {t("autostart.appFull")}
-            </label>
-            {#if autoOn && autostartCandidates.length}
-              <label class="script-picker autostart-script">
-                <span>{t("autostart.script")}</span>
-                <select
-                  value={autoScript ?? ""}
-                  disabled={!systemOn || !part}
-                  aria-label={t("autostart.script")}
-                  onchange={(event) => {
-                    if (!part) return;
-                    const value = (event.currentTarget as HTMLSelectElement).value;
-                    if (value) setAppAutostart(part.id, true, value);
-                  }}
-                >
-                  {#each autostartCandidates as script (scriptEachKey(script))}
-                    <option value={script.name}>{scriptLabel(script)}</option>
-                  {/each}
-                </select>
-              </label>
-            {/if}
+        {#if warnings.length}
+          <section class="panel-section">
+            <h3>{t("panel.warnings")}</h3>
+            <WarningList {warnings} flat />
           </section>
         {/if}
+
+        <section class="panel-section">
+          <h3>{t("panel.status")}</h3>
+          <p class="panel-run-status">
+            <span class="log-status status-{current?.status ?? 'idle'}">{statusLabel(current)}</span>
+          </p>
+          <dl class="panel-status">
+            <div class="panel-status-row">
+              <dt>{t("panel.ports")}</dt>
+              <dd><PortChips {ports} health={health ?? null} {expected} {part} script={scriptName} /></dd>
+            </div>
+            <div class="panel-status-row">
+              <dt>{t("overview.col.health")}</dt>
+              <dd>
+                <span class="health health-{health?.status ?? 'unknown'}" title={health?.url ?? ""}>
+                  {healthLabel(health, t)}
+                </span>
+              </dd>
+            </div>
+            {#if current?.pid}
+              <div class="panel-status-row">
+                <dt>{t("overview.col.pid")}</dt>
+                <dd><span class="muted">{current.pid}</span></dd>
+              </div>
+            {/if}
+            {#if current?.status === "running"}
+              <div class="panel-status-row">
+                <dt>{t("overview.col.uptime")}</dt>
+                <dd><span class="muted">{formatUptime(current.startedAt)}</span></dd>
+              </div>
+              <div class="panel-status-row">
+                <dt>{t("overview.resources")}</dt>
+                <dd><ResourceChip usage={runMetrics(current.id)} /></dd>
+              </div>
+            {/if}
+          </dl>
+        </section>
 
         <section class="panel-section">
           <h3>{t("panel.scripts")}</h3>
@@ -394,24 +397,6 @@
           </section>
         {/if}
 
-        <section class="panel-section">
-          <h3>{t("panel.status")}</h3>
-          <div class="panel-status">
-            <span class="log-status status-{current?.status ?? 'idle'}">{statusLabel(current)}</span>
-            <PortChips {ports} health={health ?? null} {expected} {part} script={scriptName} />
-            <span class="health health-{health?.status ?? 'unknown'}" title={health?.url ?? ""}>
-              {healthLabel(health, t)}
-            </span>
-            {#if current?.pid}
-              <span class="muted">pid {current.pid}</span>
-            {/if}
-            {#if current?.status === "running"}
-              <span class="muted">{formatUptime(current.startedAt)}</span>
-              <ResourceChip usage={runMetrics(current.id)} />
-            {/if}
-          </div>
-        </section>
-
         {#if databases.length}
           <section class="panel-section">
             <h3>{t("panel.databases")}</h3>
@@ -436,10 +421,48 @@
           </section>
         {/if}
 
-        {#if warnings.length}
-          <section class="panel-section">
-            <h3>{t("panel.warnings")}</h3>
-            <WarningList {warnings} flat />
+        {#if canAutostart}
+          <section class="panel-section" data-autostart-section>
+            <h3>{t("panel.autostart")}</h3>
+            <label class="panel-autostart" class:off={!systemOn} title={autoTitle}>
+              <input
+                type="checkbox"
+                checked={autoOn}
+                disabled={!systemOn || !part}
+                aria-label={t("autostart.appFull")}
+                aria-describedby={!systemOn ? "autostart-disabled-hint" : undefined}
+                onchange={(event) =>
+                  part &&
+                  setAppAutostart(
+                    part.id,
+                    event.currentTarget.checked,
+                    autoScript ?? undefined,
+                  )}
+              />
+              {t("autostart.appFull")}
+            </label>
+            {#if !systemOn}
+              <p class="hint autostart-hint" id="autostart-disabled-hint">{t("autostart.disabled")}</p>
+            {/if}
+            {#if autoOn && autostartCandidates.length}
+              <label class="script-picker autostart-script">
+                <span>{t("autostart.script")}</span>
+                <select
+                  value={autoScript ?? ""}
+                  disabled={!systemOn || !part}
+                  aria-label={t("autostart.script")}
+                  onchange={(event) => {
+                    if (!part) return;
+                    const value = (event.currentTarget as HTMLSelectElement).value;
+                    if (value) setAppAutostart(part.id, true, value);
+                  }}
+                >
+                  {#each autostartCandidates as script (scriptEachKey(script))}
+                    <option value={script.name}>{scriptLabel(script)}</option>
+                  {/each}
+                </select>
+              </label>
+            {/if}
           </section>
         {/if}
       </div>
@@ -526,6 +549,13 @@
   }
   .autostart-script {
     margin-top: 0.55rem;
+  }
+  .autostart-hint {
+    margin: 6px 0 0;
+    font-size: var(--font-size-sm);
+  }
+  .panel-run-status {
+    margin: 0 0 8px;
   }
   .panel-tabs {
     display: flex;

@@ -98,8 +98,9 @@ impl AppAutostartReport {
     }
 }
 
-/// Prefer first dev, else first preview (historical behaviour). If the part only
-/// has other runnable scripts (e.g. AutoHotkey), fall back to the first script.
+/// First dev script, else first preview script. Only run-kind scripts
+/// (dev/preview) are eligible: build/other scripts are never picked as the
+/// autostart default. Returns `None` when the part has no run-kind script.
 pub fn default_autostart_script(part: &ProjectPart) -> Option<&DetectedScript> {
     part.scripts
         .iter()
@@ -109,48 +110,130 @@ pub fn default_autostart_script(part: &ProjectPart) -> Option<&DetectedScript> {
                 .iter()
                 .find(|script| matches!(script.kind, ScriptKind::Preview))
         })
-        .or_else(|| part.scripts.first())
+}
+
+enum ScriptResolution<'a> {
+    Resolved(&'a DetectedScript),
+    NoScripts,
+    NotFound,
+    NotRunKind,
+    NoRunKindDefault,
+}
+
+fn resolve_script<'a>(part: &'a ProjectPart, script_name: &str) -> ScriptResolution<'a> {
+    if part.scripts.is_empty() {
+        return ScriptResolution::NoScripts;
+    }
+    let wanted = script_name.trim();
+    if wanted.is_empty() {
+        return match default_autostart_script(part) {
+            Some(script) => ScriptResolution::Resolved(script),
+            None => ScriptResolution::NoRunKindDefault,
+        };
+    }
+    if let Some(script) = part
+        .scripts
+        .iter()
+        .find(|script| script.name == wanted && script.kind.is_run_kind())
+    {
+        return ScriptResolution::Resolved(script);
+    }
+    if part.scripts.iter().any(|script| script.name == wanted) {
+        ScriptResolution::NotRunKind
+    } else {
+        ScriptResolution::NotFound
+    }
 }
 
 /// Resolve the script named in an autostart entry, or the historical default when
-/// the stored script is empty (legacy bare ids).
+/// the stored script is empty (legacy bare ids). Only run-kind scripts
+/// (dev/preview) resolve; build/other scripts return `None`.
 pub fn resolve_autostart_script<'a>(
     part: &'a ProjectPart,
     script_name: &str,
 ) -> Option<&'a DetectedScript> {
-    let wanted = script_name.trim();
-    if !wanted.is_empty() {
-        return part
-            .scripts
-            .iter()
-            .find(|script| script.name == wanted);
+    match resolve_script(part, script_name) {
+        ScriptResolution::Resolved(script) => Some(script),
+        _ => None,
     }
-    default_autostart_script(part)
 }
 
-/// Drop autostart entries for parts with no runnable scripts, fill empty script
-/// fields with the historical default pick, and drop entries whose script is gone.
-/// Returns true when the list changed.
+/// Per-entry outcome of resolving autostart entries against the scanned
+/// inventory. One shared resolver feeds both prune (scan side: keep the
+/// resolved entry, keep a missing part as-is, drop the rest) and server-side
+/// validation (turns every non-resolved outcome into an error, except that
+/// an empty inventory is handled by the caller before resolving).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AutostartEntryResolution {
+    /// Canonical entry: scanned part id + run-kind script name.
+    Resolved(AutostartApp),
+    /// Part id not present in the scanned groups.
+    MissingPart,
+    /// Part found but has no scripts at all.
+    NoRunnableScripts { part_name: String },
+    /// Named script is not present on the part.
+    ScriptNotFound { script: String, part_name: String },
+    /// Named script exists but its kind is not a run kind.
+    ScriptNotRunKind { script: String, part_name: String },
+    /// Empty script field and the part has scripts, but none of run kind.
+    NoRunKindScript { part_name: String },
+}
+
+/// Resolve every autostart entry against the scanned groups, in entry order.
+pub fn resolve_autostart_entries(
+    entries: &[AutostartApp],
+    groups: &[RepoGroup],
+) -> Vec<AutostartEntryResolution> {
+    entries
+        .iter()
+        .map(|entry| {
+            let Some(part) = groups
+                .iter()
+                .flat_map(|group| group.parts.iter())
+                .find(|part| paths_equal(&part.id, &entry.part_id))
+            else {
+                return AutostartEntryResolution::MissingPart;
+            };
+            match resolve_script(part, &entry.script) {
+                ScriptResolution::Resolved(script) => AutostartEntryResolution::Resolved(
+                    AutostartApp::new(part.id.clone(), script.name.clone()),
+                ),
+                ScriptResolution::NoScripts => AutostartEntryResolution::NoRunnableScripts {
+                    part_name: part.name.clone(),
+                },
+                ScriptResolution::NotFound => AutostartEntryResolution::ScriptNotFound {
+                    script: entry.script.trim().to_string(),
+                    part_name: part.name.clone(),
+                },
+                ScriptResolution::NotRunKind => AutostartEntryResolution::ScriptNotRunKind {
+                    script: entry.script.trim().to_string(),
+                    part_name: part.name.clone(),
+                },
+                ScriptResolution::NoRunKindDefault => AutostartEntryResolution::NoRunKindScript {
+                    part_name: part.name.clone(),
+                },
+            }
+        })
+        .collect()
+}
+
+/// Drop autostart entries for parts with no runnable (run-kind) scripts, fill
+/// empty script fields with the default pick, and drop entries whose script
+/// is gone or is not a run kind. Entries for parts missing from the scan are
+/// kept as-is. Returns true when the list changed.
 pub fn prune_autostart_apps(config: &mut Config, groups: &[RepoGroup]) -> bool {
     let before = config.autostart_apps.clone();
     let mut next = Vec::new();
-    for entry in &before {
-        let Some(part) = groups
-            .iter()
-            .flat_map(|group| group.parts.iter())
-            .find(|part| paths_equal(&part.id, &entry.part_id))
-        else {
+    for (entry, resolution) in before
+        .iter()
+        .zip(resolve_autostart_entries(&before, groups))
+    {
+        match resolution {
+            AutostartEntryResolution::Resolved(app) => next.push(app),
             // Keep temporarily missing parts so a flaky scan does not wipe them.
-            next.push(entry.clone());
-            continue;
-        };
-        if part.scripts.is_empty() {
-            continue;
+            AutostartEntryResolution::MissingPart => next.push(entry.clone()),
+            _ => {}
         }
-        let Some(script) = resolve_autostart_script(part, &entry.script) else {
-            continue;
-        };
-        next.push(AutostartApp::new(part.id.clone(), script.name.clone()));
     }
     config.autostart_apps = next;
     config.normalize_autostart_apps();
@@ -258,25 +341,33 @@ pub async fn run_app_autostart(
             continue;
         }
 
-        let Some(script) = resolve_autostart_script(part, &entry.script) else {
-            let reason = if part.scripts.is_empty() {
-                "no runnable scripts".to_string()
-            } else if entry.script.trim().is_empty() {
-                "no runnable scripts".to_string()
-            } else {
-                format!("script '{}' was not found", entry.script.trim())
-            };
-            eprintln!("orbitry: autostart: skipped {name} ({reason})");
-            report.push(AppAutostartEvent {
-                part_id: part.id.clone(),
-                part_name: name,
-                script: None,
-                outcome: AppAutostartOutcome::Skipped,
-                reason: Some(reason),
-                port: None,
-                process: None,
-            });
-            continue;
+        let script = match resolve_script(part, &entry.script) {
+            ScriptResolution::Resolved(script) => script,
+            resolution => {
+                let reason = match resolution {
+                    ScriptResolution::NoScripts | ScriptResolution::NoRunKindDefault => {
+                        "no runnable scripts".to_string()
+                    }
+                    ScriptResolution::NotRunKind => {
+                        format!("script '{}' is not a run script", entry.script.trim())
+                    }
+                    ScriptResolution::NotFound => {
+                        format!("script '{}' was not found", entry.script.trim())
+                    }
+                    ScriptResolution::Resolved(_) => unreachable!("resolved handled above"),
+                };
+                eprintln!("orbitry: autostart: skipped {name} ({reason})");
+                report.push(AppAutostartEvent {
+                    part_id: part.id.clone(),
+                    part_name: name,
+                    script: None,
+                    outcome: AppAutostartOutcome::Skipped,
+                    reason: Some(reason),
+                    port: None,
+                    process: None,
+                });
+                continue;
+            }
         };
 
         let expected = expected_ports(part, &script.name, &config.port_overrides);

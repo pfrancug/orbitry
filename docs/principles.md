@@ -45,7 +45,7 @@ These are standing rules for the project. Follow them in every change. They repl
 
 - **Backward compatible, with versioned migrations.** Config, caches, `localStorage`, and API shapes must keep older data loading. When a shape changes, bump a version and migrate. Never require users to delete their config.
 - **Semver tags.** Releases are Git tags (`vMAJOR.MINOR.PATCH`). Changelog entries are in English and become the GitHub release body.
-- **Keep changelog and docs generic.** Do not put personal paths, usernames, real machine names, private project names, or local ports into `CHANGELOG.md`, README, principles, or release notes. Use generic wording and example paths such as `/path/to/projects`. Do not rewrite git history or force-push to clean this up; edit the files and, for already-published releases, update the release body only.
+- **Keep changelog and docs generic.** Do not put personal paths, usernames, real machine names, private project names, or local ports into `changelog.md`, README, principles, or release notes. Use generic wording and example paths such as `/path/to/projects`. Do not rewrite git history or force-push to clean this up; edit the files and, for already-published releases, update the release body only.
 - **Pre-tag checks.** Before tagging: the working tree is intentional, the changelog section for that version is complete, `npm run build` in `ui/` succeeds, `cargo check --workspace` succeeds, and `cargo check -p orbitry-core --target x86_64-unknown-linux-gnu` succeeds on a Windows dev machine. Then push `main`, wait for CI to go green, tag, and confirm the Release workflow built all four targets and published. Do not add a unit-test suite unless that policy changes.
 
 ## Scope of detection

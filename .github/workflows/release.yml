@@ -164,7 +164,7 @@ jobs:
 
           tag = os.environ.get("GITHUB_REF_NAME", "")
           version = tag[1:] if tag.startswith("v") else tag
-          text = Path("CHANGELOG.md").read_text(encoding="utf-8") if Path("CHANGELOG.md").exists() else ""
+          text = Path("changelog.md").read_text(encoding="utf-8") if Path("changelog.md").exists() else ""
           pattern = re.compile(
               rf"^## \[v?{re.escape(version)}\][^\n]*\n(.*?)(?=^## |\Z)",
               re.M | re.S,

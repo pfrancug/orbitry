@@ -7,7 +7,7 @@
   import type { ConfigBridgeMode, OpenInKind, ScriptKind, ScriptScope } from "$lib/types";
   import Icon from "./Icon.svelte";
 
-  const CHANGELOG_URL = "https://github.com/pfrancug/orbitry/blob/main/CHANGELOG.md";
+  const CHANGELOG_URL = "https://github.com/pfrancug/orbitry/blob/main/changelog.md";
 
   type SettingsCategory = "general" | "network" | "appearance" | "openin" | "scanning" | "plugins" | "about";
 

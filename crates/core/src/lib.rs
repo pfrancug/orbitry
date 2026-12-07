@@ -66,7 +66,10 @@ pub use ports::{
     Listener, ListeningSnapshot, PortInfo, PortSource,
 };
 pub use process::{detect_package_manager, LogLine, LogStream, Run, RunEvent, RunStatus};
-pub use scan::{scan, Project, ProjectKind};
+pub use scan::{
+    scan, scan_with_progress, Project, ProjectKind, ScanAreaKey, ScanAreaState, ScanProgress,
+    ScanProgressArea, ScanProgressPhase,
+};
 pub use scan_cache::{
     config_fingerprint, diff_groups, load_scan_cache, now_ms, save_scan_cache, scan_cache_path,
     ScanCache, ScanChange, ScanChangeKind, ScanDiff, ScanState, ScanStatus, SCANNER_VERSION,

@@ -2,7 +2,7 @@ import { fetchRuns, startInstall as requestInstall, startRun, stopAllRuns, stopR
 import { applyAppAutostartReport, dash, startBlockReason } from "./dashboard.svelte";
 import { groupNameFor } from "./format";
 import { loadRecent, rememberRecent } from "./recent";
-import type { AppWarning, ProjectPart, RepoGroup, Run } from "./types";
+import type { AppWarning, ProjectPart, RepoGroup, Run, ScanAreaKey, ScanAreaProgress, ScanAreaState, ScanPhase, ScanProgress } from "./types";
 
 
 export const runState = $state({
@@ -17,7 +17,169 @@ export const runState = $state({
   stoppingAll: false,
   /** Finished (or explicitly opened) log tabs the user has not closed yet. */
   pinnedLogIds: [] as string[],
+  /** Latest coalesced `scan-progress` event while a scan runs; null otherwise. */
+  scanProgress: null as ScanProgress | null,
 });
+
+const SCAN_AREA_KEYS: ScanAreaKey[] = ["applications", "databases", "models"];
+const SCAN_AREA_STATES: ScanAreaState[] = ["pending", "running", "done", "error"];
+
+/**
+ * Single ingress for `scan-progress` server events (see startScanProgressEvents
+ * and the scan poll in dashboard.svelte.ts). Defensive: unknown keys/areas are
+ * ignored, missing areas render as pending, catalogsTotal null stays null
+ * (indeterminate catalogs phase), scanComplete clears the status surface.
+ */
+export function applyScanProgressEvent(raw: unknown): void {
+  const record = unwrapScanProgress(raw);
+  if (!record) {
+    runState.scanProgress = null;
+    return;
+  }
+  if (record.scanComplete === true) {
+    runState.scanProgress = null;
+    return;
+  }
+  const catalogsTotal = scanCount(record.catalogsTotal);
+  const catalogsDone = scanCount(record.catalogsDone);
+  let phase: ScanPhase = "catalogs";
+  if (record.phase === "contents" || record.phase === "catalogs") {
+    phase = record.phase;
+  } else if (catalogsTotal != null || catalogsDone != null) {
+    phase = "contents";
+  }
+  runState.scanProgress = {
+    phase,
+    catalogsFound: scanCount(record.catalogsFound) ?? 0,
+    catalogsTotal,
+    catalogsDone,
+    areas: normalizeScanAreas(record.areas),
+    scanComplete: false,
+  };
+}
+
+function unwrapScanProgress(raw: unknown): Record<string, unknown> | null {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const outer = raw as Record<string, unknown>;
+  for (const key of ["scanProgress", "data", "payload"] as const) {
+    const nested = outer[key];
+    if (nested && typeof nested === "object" && !Array.isArray(nested)) {
+      return nested as Record<string, unknown>;
+    }
+  }
+  if (outer.event && typeof outer.event === "object" && !Array.isArray(outer.event)) {
+    return unwrapScanProgress(outer.event);
+  }
+  return outer;
+}
+
+function scanCount(value: unknown): number | null {
+  if (typeof value !== "number" || !Number.isFinite(value)) return null;
+  return Math.max(0, Math.trunc(value));
+}
+
+function normalizeScanAreas(value: unknown): ScanAreaProgress[] {
+  const areas: ScanAreaProgress[] = [];
+  if (Array.isArray(value)) {
+    for (const item of value) {
+      if (!item || typeof item !== "object" || Array.isArray(item)) continue;
+      const area = item as Record<string, unknown>;
+      const key = area.key;
+      if (typeof key !== "string" || !(SCAN_AREA_KEYS as string[]).includes(key)) continue;
+      if (areas.some((entry) => entry.key === key)) continue;
+      const state = area.state;
+      const error = typeof area.error === "string" && area.error ? area.error : null;
+      areas.push({
+        key: key as ScanAreaKey,
+        state:
+          typeof state === "string" && (SCAN_AREA_STATES as string[]).includes(state)
+            ? (state as ScanAreaState)
+            : "pending",
+        found: scanCount(area.found) ?? 0,
+        error,
+      });
+    }
+  }
+  for (const key of SCAN_AREA_KEYS) {
+    if (!areas.some((entry) => entry.key === key)) {
+      areas.push({ key, state: "pending", found: 0, error: null });
+    }
+  }
+  return areas;
+}
+
+/** WebSocket the server streams `scanProgress` snapshots on (latest replayed on connect). */
+const SCAN_PROGRESS_EVENTS_PATH = "/api/scan/events";
+let scanProgressStop: (() => void) | null = null;
+let scanProgressSocket: WebSocket | null = null;
+let scanProgressTimer: ReturnType<typeof setTimeout> | null = null;
+
+/**
+ * Subscribe to `scan-progress` snapshots over WebSocket. Reconnects a few times
+ * with backoff, then stops quietly (an older server without the endpoint must
+ * not loop forever); the payload ingress in dashboard.svelte.ts (existing scan
+ * poll, `scan.progress` mirror) feeds the same applyScanProgressEvent.
+ */
+export function startScanProgressEvents(): () => void {
+  if (scanProgressStop) return scanProgressStop;
+  if (typeof WebSocket === "undefined" || typeof window === "undefined") return () => {};
+  if (window.location.pathname.startsWith("/login")) return () => {};
+  let stopped = false;
+  let failures = 0;
+
+  const connect = () => {
+    if (stopped) return;
+    const protocol = location.protocol === "https:" ? "wss" : "ws";
+    let socket: WebSocket;
+    try {
+      socket = new WebSocket(`${protocol}://${location.host}${SCAN_PROGRESS_EVENTS_PATH}`);
+    } catch {
+      return;
+    }
+    scanProgressSocket = socket;
+    socket.onopen = () => {
+      failures = 0;
+    };
+    socket.onmessage = (event: MessageEvent) => {
+      try {
+        applyScanProgressEvent(JSON.parse(event.data as string));
+      } catch {
+        applyScanProgressEvent(event.data);
+      }
+    };
+    socket.onerror = () => {
+      failures += 1;
+      socket.close();
+    };
+    socket.onclose = () => {
+      if (scanProgressSocket === socket) scanProgressSocket = null;
+      if (stopped || failures >= 5) return;
+      const delay = Math.min(1000 * 2 ** failures, 8000);
+      scanProgressTimer = setTimeout(connect, delay);
+    };
+  };
+
+  const stop = () => {
+    stopped = true;
+    if (scanProgressTimer != null) {
+      clearTimeout(scanProgressTimer);
+      scanProgressTimer = null;
+    }
+    if (scanProgressSocket) {
+      scanProgressSocket.onopen = null;
+      scanProgressSocket.onmessage = null;
+      scanProgressSocket.onerror = null;
+      scanProgressSocket.onclose = null;
+      scanProgressSocket.close();
+      scanProgressSocket = null;
+    }
+    if (scanProgressStop === stop) scanProgressStop = null;
+  };
+
+  scanProgressStop = stop;
+  connect();
+  return stop;
+}
 
 function keyOf(partId: string, script: string): string {
   return `${partId}::${script}`;

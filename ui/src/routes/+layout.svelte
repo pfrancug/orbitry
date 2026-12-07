@@ -8,6 +8,7 @@
   import Icon from "$lib/components/Icon.svelte";
   import MobileHome from "$lib/components/MobileHome.svelte";
   import ScanBanner from "$lib/components/ScanBanner.svelte";
+  import ScanProgress from "$lib/components/ScanProgress.svelte";
   import AutostartToast from "$lib/components/AutostartToast.svelte";
   import UpdateBanner from "$lib/components/UpdateBanner.svelte";
   import UpdateOverlay from "$lib/components/UpdateOverlay.svelte";
@@ -20,7 +21,7 @@
   import { migrateClientStorage } from "$lib/storage";
   import { refreshVersion, startUpdatePolling, updateInProgress } from "$lib/update.svelte";
   import { findPart } from "$lib/format";
-  import { closePanel, refreshRuns, runState } from "$lib/runs.svelte";
+  import { closePanel, refreshRuns, runState, startScanProgressEvents } from "$lib/runs.svelte";
   import { refreshMetrics } from "$lib/metrics.svelte";
 
   let { children } = $props();
@@ -111,7 +112,9 @@
       void refreshVersion();
     }, 60000);
     window.addEventListener("keydown", onKey);
+    const stopScanProgress = startScanProgressEvents();
     return () => {
+      stopScanProgress();
       clearInterval(timer);
       clearInterval(versionTimer);
       window.removeEventListener("keydown", onKey);
@@ -147,7 +150,9 @@
     <div class="main-column">
       <header class="chrome">
         <div class="chrome-spacer"></div>
-        {#if dash.scan}
+        {#if runState.scanProgress}
+          <ScanProgress />
+        {:else if dash.scan}
           <div
             class="scan-pill"
             class:scanning={dash.scan.state === "scanning"}

@@ -100,6 +100,10 @@ pub struct ScanStatus {
     pub diff: Option<ScanDiff>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+    /// Latest two-phase scan progress snapshot while a scan runs (and the
+    /// final snapshot afterwards). Absent before the first scan report.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub progress: Option<crate::scan::ScanProgress>,
 }
 
 impl ScanStatus {
@@ -111,6 +115,7 @@ impl ScanStatus {
             started_at: Some(now_ms()),
             diff: None,
             error: None,
+            progress: None,
         }
     }
 
@@ -122,6 +127,7 @@ impl ScanStatus {
             started_at: None,
             diff: None,
             error: None,
+            progress: None,
         }
     }
 }

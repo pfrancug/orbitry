@@ -1,5 +1,5 @@
 import { fetchConfig, fetchProjects, pickFolder, requestScan, saveConfig } from "./api";
-import { refreshRuns, restoreSelection, runState } from "./runs.svelte";
+import { applyScanProgressEvent, refreshRuns, restoreSelection, runState } from "./runs.svelte";
 import { findPart, normalizeScanDiff, pathsEqual } from "./format";
 import { t } from "./i18n.svelte";
 import type { AppAutostartReport, AppConfig, AppWarning, AutostartAppEntry, ComposeProject, ConfigBridgeMode, PortOverride, ProjectsResponse, RepoGroup, ScanChange, ScanDiff, ScanStatus, ScriptPattern } from "./types";
@@ -78,6 +78,23 @@ export function applyProjectSnapshot(payload: ProjectsResponse) {
   dash.warnings = payload.warnings ?? [];
   dash.scan = payload.scan ?? null;
   dash.compose = payload.compose ?? [];
+  // Scan-progress ingress on the existing scan poll (same normalizer as the
+  // WebSocket subscription; the server mirrors the latest snapshot into
+  // scan.progress. Absent field keeps event-driven state; a finished scan
+  // without a progress payload clears any stale status.
+  const progress =
+    "scanProgress" in payload
+      ? payload.scanProgress
+      : payload.scan && "scanProgress" in payload.scan
+        ? payload.scan.scanProgress
+        : payload.scan && "progress" in payload.scan
+          ? payload.scan.progress
+          : undefined;
+  if (progress !== undefined) {
+    applyScanProgressEvent(progress);
+  } else if (dash.scan?.state !== "scanning") {
+    applyScanProgressEvent(null);
+  }
   applyAppAutostartReport(payload.appAutostart);
   if (payload.scan?.error) {
     dash.error = payload.scan.error;

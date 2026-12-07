@@ -10,6 +10,7 @@
   import { loadRecent, MAX_RECENT, type RecentScript } from "$lib/recent";
   import { isPending, runState, startScript, stopScript } from "$lib/runs.svelte";
   import PortChips from "./PortChips.svelte";
+  import ScanProgress from "./ScanProgress.svelte";
 
   let now = $state(Date.now());
   let recent = $state<RecentScript[]>(loadRecent());
@@ -51,6 +52,8 @@
     <h1>Orbitry</h1>
     <p>{t("mobile.subtitle")}</p>
   </header>
+
+  <ScanProgress />
 
   {#if loadError}
     <div class="empty-card" role="alert">

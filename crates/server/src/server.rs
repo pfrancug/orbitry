@@ -18,14 +18,14 @@ use orbitry_core::{
     evaluate_warnings, export_cache, group_projects, load_config, paths_equal,
     empty_models_inventory, load_models_cache, load_scan_cache, models_cache_path, now_ms,
     prune_autostart_apps, refresh_compose, resolve_autostart_script, run_app_autostart,
-    run_compose_action, compose_logs, save_config, save_models_cache, save_scan_cache, scan,
-    scan_cache_path, scan_models_with_sink, set_autostart_enabled, static_compose_projects,
-    validate_compose_service,
+    run_compose_action, compose_logs, save_config, save_models_cache, save_scan_cache,
+    scan_cache_path, scan_models_with_sink, scan_with_progress, set_autostart_enabled,
+    static_compose_projects, validate_compose_service,
     AhkStatus, AppAutostartReport, AutostartApp, AutostartStatus, BridgeStatus, ComposeAction,
     ComposeProject, Config, ConfigBridgeMode, ListeningSnapshot, MetricsHub, MetricsSnapshot,
     ModelsInventory, ModelsScanState, OpenInTargets, PortOverride, ProcessManager, Project,
-    RepoGroup, Run, RunStatus, SCANNER_VERSION, ScanCache, ScanDiff, ScanState, ScanStatus,
-    StartError, Subscription, Warning,
+    RepoGroup, Run, RunStatus, ScanAreaState, ScanProgress, SCANNER_VERSION, ScanCache,
+    ScanDiff, ScanState, ScanStatus, StartError, Subscription, Warning,
 };
 use serde::{Deserialize, Serialize};
 use tokio::sync::broadcast;
@@ -77,6 +77,9 @@ struct AppState {
     models_cache_path: PathBuf,
     compose: Arc<StdMutex<Vec<ComposeProject>>>,
     notify_seen: StdMutex<NotifySeen>,
+    /// Latest scan-progress snapshot (also mirrored into `inventory.scan.progress`).
+    scan_progress: Arc<StdMutex<Option<ScanProgress>>>,
+    scan_progress_tx: broadcast::Sender<ScanProgress>,
 }
 
 #[derive(Serialize)]
@@ -204,6 +207,7 @@ async fn serve(
     };
     let lan_bound = config.lan_bind_enabled();
     let auth = Arc::new(AuthState::new(&config_path));
+    let (scan_progress_tx, _) = broadcast::channel(64);
     let state = Arc::new(AppState {
         config_path,
         cache_path,
@@ -224,6 +228,8 @@ async fn serve(
         models_cache_path,
         compose: Arc::new(StdMutex::new(Vec::new())),
         notify_seen: StdMutex::new(NotifySeen::default()),
+        scan_progress: Arc::new(StdMutex::new(None)),
+        scan_progress_tx,
     });
 
     let router = Router::new()
@@ -236,6 +242,7 @@ async fn serve(
         .route("/api/stop-all", post(post_stop_all))
         .route("/api/runs", get(get_runs))
         .route("/api/runs/{id}/logs", get(logs_ws))
+        .route("/api/scan/events", get(scan_progress_ws))
         .route("/api/pick-folder", post(post_pick_folder))
         .route("/api/open", post(post_open))
         .route("/api/version", get(get_version))
@@ -759,6 +766,109 @@ async fn handle_logs(mut socket: WebSocket, sub: Subscription) {
     }
 }
 
+/// Store the latest snapshot, mirror it into the polled `scan.progress`
+/// field, and broadcast it. Called from the blocking scan thread.
+fn publish_scan_progress(state: &AppState, progress: &ScanProgress) {
+    if let Ok(mut slot) = state.scan_progress.lock() {
+        *slot = Some(progress.clone());
+    }
+    if let Ok(mut inventory) = state.inventory.lock() {
+        inventory.scan.progress = Some(progress.clone());
+    }
+    let _ = state.scan_progress_tx.send(progress.clone());
+}
+
+fn latest_scan_progress(state: &AppState) -> Option<ScanProgress> {
+    state
+        .scan_progress
+        .lock()
+        .ok()
+        .and_then(|slot| slot.clone())
+}
+
+/// Whole-scan abort: mark the running areas (all three run interleaved per
+/// catalog) as error, or `applications` when still in the catalogs phase.
+/// A completed snapshot is left untouched.
+fn emit_scan_progress_error(state: &AppState, message: String) {
+    let mut progress = latest_scan_progress(state).unwrap_or_else(ScanProgress::initial);
+    if progress.scan_complete {
+        return;
+    }
+    let mut marked = false;
+    for area in &mut progress.areas {
+        if area.state == ScanAreaState::Running {
+            area.state = ScanAreaState::Error;
+            area.error = Some(message.clone());
+            marked = true;
+        }
+    }
+    if !marked {
+        if let Some(area) = progress.areas.first_mut() {
+            area.state = ScanAreaState::Error;
+            area.error = Some(message);
+        }
+    }
+    publish_scan_progress(state, &progress);
+}
+
+fn scan_progress_payload(progress: &ScanProgress) -> String {
+    let mut value = serde_json::to_value(progress).unwrap_or(serde_json::Value::Null);
+    if let Some(object) = value.as_object_mut() {
+        object.insert("type".to_string(), serde_json::json!("scanProgress"));
+    }
+    value.to_string()
+}
+
+async fn scan_progress_ws(
+    ws: WebSocketUpgrade,
+    State(state): State<Arc<AppState>>,
+) -> impl IntoResponse {
+    let rx = state.scan_progress_tx.subscribe();
+    let latest = latest_scan_progress(&state);
+    ws.on_upgrade(move |socket| handle_scan_progress(socket, rx, latest))
+}
+
+async fn handle_scan_progress(
+    mut socket: WebSocket,
+    mut rx: broadcast::Receiver<ScanProgress>,
+    latest: Option<ScanProgress>,
+) {
+    if let Some(progress) = latest {
+        let payload = scan_progress_payload(&progress);
+        if socket.send(Message::Text(payload.into())).await.is_err() {
+            return;
+        }
+    }
+    loop {
+        tokio::select! {
+            event = rx.recv() => {
+                match event {
+                    Ok(progress) => {
+                        let payload = scan_progress_payload(&progress);
+                        if socket.send(Message::Text(payload.into())).await.is_err() {
+                            break;
+                        }
+                    }
+                    Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                    Err(broadcast::error::RecvError::Closed) => break,
+                }
+            }
+            incoming = socket.recv() => {
+                match incoming {
+                    Some(Ok(Message::Close(_))) | None => break,
+                    Some(Ok(Message::Ping(payload))) => {
+                        if socket.send(Message::Pong(payload)).await.is_err() {
+                            break;
+                        }
+                    }
+                    Some(Ok(_)) => {}
+                    Some(Err(_)) => break,
+                }
+            }
+        }
+    }
+}
+
 async fn annotate_runs(state: &AppState, mut runs: Vec<Run>) -> (Vec<Run>, Vec<Warning>) {
     let groups = state
         .inventory
@@ -833,9 +943,16 @@ fn start_scan(state: Arc<AppState>) {
         inventory.scan.stale = !inventory.groups.is_empty();
         inventory.scan.diff = None;
         inventory.scan.error = None;
+        inventory.scan.progress = Some(ScanProgress::initial());
     }
+    if let Ok(mut slot) = state.scan_progress.lock() {
+        *slot = Some(ScanProgress::initial());
+    }
+    let _ = state
+        .scan_progress_tx
+        .send(ScanProgress::initial());
     tokio::spawn(async move {
-        let result = run_scan(&state).await;
+        let result = run_scan(Arc::clone(&state)).await;
         state.scanning.store(false, Ordering::SeqCst);
         refresh_live_state(&state).await;
         maybe_send_notifications(&state).await;
@@ -858,7 +975,15 @@ fn start_scan(state: Arc<AppState>) {
     });
 }
 
-async fn run_scan(state: &AppState) -> Result<(), String> {
+async fn run_scan(state: Arc<AppState>) -> Result<(), String> {
+    let result = run_scan_inner(Arc::clone(&state)).await;
+    if let Err(err) = &result {
+        emit_scan_progress_error(&state, err.clone());
+    }
+    result
+}
+
+async fn run_scan_inner(state: Arc<AppState>) -> Result<(), String> {
     let config = load_config(&state.config_path)?;
     state
         .manager
@@ -866,9 +991,14 @@ async fn run_scan(state: &AppState) -> Result<(), String> {
         .await;
     let cache_path = state.cache_path.clone();
     let fingerprint = config_fingerprint(&config);
+    // The sink runs on the blocking thread and publishes through locks plus
+    // the broadcast channel; it owns its own `Arc<AppState>` handle.
+    let sink_state = Arc::clone(&state);
     let (projects, groups) = tokio::task::spawn_blocking(move || {
         let roots = config.roots.clone();
-        let projects = scan(&config);
+        let projects = scan_with_progress(&config, |progress| {
+            publish_scan_progress(&sink_state, progress);
+        });
         let groups = group_projects(projects.clone(), &roots);
         (projects, groups)
     })
@@ -885,6 +1015,7 @@ async fn run_scan(state: &AppState) -> Result<(), String> {
     };
     save_scan_cache(&cache_path, &cache)?;
 
+    let final_progress = latest_scan_progress(&state);
     if let Ok(mut inventory) = state.inventory.lock() {
         let diff = if inventory.groups.is_empty() {
             ScanDiff::default()
@@ -900,6 +1031,7 @@ async fn run_scan(state: &AppState) -> Result<(), String> {
             started_at: inventory.scan.started_at,
             diff: if diff.is_empty() { None } else { Some(diff) },
             error: None,
+            progress: final_progress,
         };
     }
     Ok(())

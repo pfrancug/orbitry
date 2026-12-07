@@ -1,6 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -100,11 +101,241 @@ impl Workspaces {
     }
 }
 
+/// Two-phase scan progress, reported through a sink while [`scan`] runs.
+/// Detection is unchanged; this is reporting only.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ScanProgressPhase {
+    Catalogs,
+    Contents,
+}
+
+/// Scan areas in scanner order. `applications` counts projects pushed during
+/// the contents pass; `databases` counts `DatabaseInfo` entries detected;
+/// `models` counts AI dependency signals (`detect_ai_dependencies`) — the
+/// separate models inventory scan is not part of this pipeline.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ScanAreaKey {
+    Applications,
+    Databases,
+    Models,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ScanAreaState {
+    Pending,
+    Running,
+    Done,
+    Error,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScanProgressArea {
+    pub key: ScanAreaKey,
+    pub state: ScanAreaState,
+    pub found: u64,
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScanProgress {
+    pub phase: ScanProgressPhase,
+    pub catalogs_found: usize,
+    pub catalogs_total: Option<usize>,
+    pub catalogs_done: Option<usize>,
+    pub areas: Vec<ScanProgressArea>,
+    pub scan_complete: bool,
+}
+
+impl ScanProgress {
+    pub fn initial() -> Self {
+        Self {
+            phase: ScanProgressPhase::Catalogs,
+            catalogs_found: 0,
+            catalogs_total: None,
+            catalogs_done: None,
+            areas: scan_areas_pending(),
+            scan_complete: false,
+        }
+    }
+}
+
+fn scan_areas_pending() -> Vec<ScanProgressArea> {
+    [
+        ScanAreaKey::Applications,
+        ScanAreaKey::Databases,
+        ScanAreaKey::Models,
+    ]
+    .into_iter()
+    .map(|key| ScanProgressArea {
+        key,
+        state: ScanAreaState::Pending,
+        found: 0,
+        error: None,
+    })
+    .collect()
+}
+
+/// Minimum interval between counter-only progress emissions. Phase/state
+/// changes and the final emit of each phase always emit immediately.
+const PROGRESS_EMIT_INTERVAL: Duration = Duration::from_millis(150);
+
+struct ScanProgressReporter<F> {
+    sink: F,
+    phase: ScanProgressPhase,
+    catalogs_found: usize,
+    catalogs_total: Option<usize>,
+    catalogs_done: usize,
+    areas: Vec<ScanProgressArea>,
+    scan_complete: bool,
+    last_emit: Option<Instant>,
+}
+
+impl<F: FnMut(&ScanProgress)> ScanProgressReporter<F> {
+    fn new(sink: F) -> Self {
+        Self {
+            sink,
+            phase: ScanProgressPhase::Catalogs,
+            catalogs_found: 0,
+            catalogs_total: None,
+            catalogs_done: 0,
+            areas: scan_areas_pending(),
+            scan_complete: false,
+            last_emit: None,
+        }
+    }
+
+    fn snapshot(&self) -> ScanProgress {
+        ScanProgress {
+            phase: self.phase,
+            catalogs_found: self.catalogs_found,
+            catalogs_total: self.catalogs_total,
+            catalogs_done: match self.phase {
+                ScanProgressPhase::Catalogs => None,
+                ScanProgressPhase::Contents => Some(self.catalogs_done),
+            },
+            areas: self.areas.clone(),
+            scan_complete: self.scan_complete,
+        }
+    }
+
+    fn emit(&mut self, force: bool) {
+        if !force {
+            if let Some(last) = self.last_emit {
+                if last.elapsed() < PROGRESS_EMIT_INTERVAL {
+                    return;
+                }
+            }
+        }
+        let snapshot = self.snapshot();
+        (self.sink)(&snapshot);
+        self.last_emit = Some(Instant::now());
+    }
+
+    fn catalog_found(&mut self) {
+        self.catalogs_found += 1;
+        self.emit(false);
+    }
+
+    fn finish_catalogs(&mut self) {
+        self.emit(true);
+    }
+
+    fn begin_contents(&mut self, total: usize) {
+        self.phase = ScanProgressPhase::Contents;
+        self.catalogs_total = Some(total);
+        self.catalogs_done = 0;
+        for area in &mut self.areas {
+            area.state = ScanAreaState::Running;
+        }
+        self.emit(true);
+    }
+
+    /// `counted` is `(databases, models)` when the catalog produced a new
+    /// project, `None` when it was a duplicate or inspected to nothing.
+    fn catalog_processed(&mut self, counted: Option<(usize, usize)>) {
+        self.catalogs_done += 1;
+        if let Some((databases, models)) = counted {
+            self.areas[0].found += 1;
+            self.areas[1].found += databases as u64;
+            self.areas[2].found += models as u64;
+        }
+        self.emit(false);
+    }
+
+    fn finish(&mut self) {
+        for area in &mut self.areas {
+            if area.state != ScanAreaState::Error {
+                area.state = ScanAreaState::Done;
+            }
+        }
+        self.scan_complete = true;
+        self.emit(true);
+    }
+}
+
 pub fn scan(config: &Config) -> Vec<Project> {
+    scan_with_progress(config, |_| {})
+}
+
+/// Same result as [`scan`], reporting two-phase progress to `sink`:
+/// continuous `catalogs` emissions while catalog directories are discovered,
+/// then `contents` emissions per fully processed catalog. The discovery pass
+/// mirrors the previous interleaved traversal (root / sorted children /
+/// lang-only workspace members, depth-first; bare-git root only when a root
+/// contributed no new project), and the contents pass calls the unchanged
+/// `inspect_project` in discovery order.
+pub fn scan_with_progress<F>(config: &Config, sink: F) -> Vec<Project>
+where
+    F: FnMut(&ScanProgress),
+{
     crate::git::clear_git_cache();
     let _bridge = crate::bridge::begin(config.config_bridge, &config.roots);
+    let mut reporter = ScanProgressReporter::new(sink);
+    reporter.emit(true);
+
+    let catalogs = discover_catalogs(config, &mut reporter);
+    reporter.finish_catalogs();
+    reporter.begin_contents(catalogs.len());
+
     let mut seen = HashSet::new();
     let mut projects = Vec::new();
+    for entry in &catalogs {
+        let parent = entry
+            .parent
+            .as_ref()
+            .map(|dir| display_path(&canonical(dir)));
+        let counted = collect_one(&entry.dir, parent, config, &mut seen, &mut projects);
+        reporter.catalog_processed(counted);
+    }
+
+    projects.sort_by(|a, b| {
+        a.name
+            .to_ascii_lowercase()
+            .cmp(&b.name.to_ascii_lowercase())
+    });
+    for project in &mut projects {
+        apply_port_overrides(&mut project.ports, &project.id, &config.port_overrides);
+    }
+    reporter.finish();
+    projects
+}
+
+struct CatalogEntry {
+    dir: PathBuf,
+    parent: Option<PathBuf>,
+}
+
+fn discover_catalogs<F: FnMut(&ScanProgress)>(
+    config: &Config,
+    reporter: &mut ScanProgressReporter<F>,
+) -> Vec<CatalogEntry> {
+    let mut entries = Vec::new();
+    let mut seen: HashSet<String> = HashSet::new();
     for root in &config.roots {
         let root = PathBuf::from(root);
         if !root.exists() {
@@ -114,58 +345,53 @@ pub fn scan(config: &Config) -> Vec<Project> {
         // nesting rules (workspace members only). A bare `.git` at the root
         // must not block scanning children of a monorepo folder.
         if is_language_project(&root, config) {
-            collect_project(&root, None, config, &mut seen, &mut projects);
+            discover_into(&root, None, config, &mut seen, &mut entries, reporter);
             continue;
         }
-        let Ok(entries) = fs::read_dir(&root) else {
+        let Ok(entries_dir) = fs::read_dir(&root) else {
             continue;
         };
-        let mut children: Vec<PathBuf> = entries
+        let mut children: Vec<PathBuf> = entries_dir
             .flatten()
             .map(|entry| entry.path())
             .filter(|path| path.is_dir() && !should_skip(path))
             .collect();
         children.sort();
-        let before = projects.len();
+        // Mirror the old gate: the root falls back to a bare-git project only
+        // when nothing under it produced a new project (`seen` grows by one
+        // per pushed project in the contents pass).
+        let before = seen.len();
         for child in children {
             if is_project(&child, config) {
-                collect_project(&child, None, config, &mut seen, &mut projects);
+                discover_into(&child, None, config, &mut seen, &mut entries, reporter);
             }
         }
-        // Only treat the configured root as a bare-git project when nothing
-        // else under it was recognised.
-        if projects.len() == before && is_git_only_project(&root, config) {
-            collect_project(&root, None, config, &mut seen, &mut projects);
+        if seen.len() == before && is_git_only_project(&root, config) {
+            discover_into(&root, None, config, &mut seen, &mut entries, reporter);
         }
     }
-    projects.sort_by(|a, b| {
-        a.name
-            .to_ascii_lowercase()
-            .cmp(&b.name.to_ascii_lowercase())
-    });
-    for project in &mut projects {
-        apply_port_overrides(&mut project.ports, &project.id, &config.port_overrides);
-    }
-    projects
+    entries
 }
 
-fn collect_project(
+fn discover_into<F: FnMut(&ScanProgress)>(
     dir: &Path,
-    parent: Option<String>,
+    parent: Option<PathBuf>,
     config: &Config,
     seen: &mut HashSet<String>,
-    projects: &mut Vec<Project>,
+    entries: &mut Vec<CatalogEntry>,
+    reporter: &mut ScanProgressReporter<F>,
 ) {
-    let Some(project) = inspect_project(dir, parent.clone(), config) else {
-        return;
-    };
-    if !seen.insert(project.id.clone()) {
+    entries.push(CatalogEntry {
+        dir: dir.to_path_buf(),
+        parent,
+    });
+    reporter.catalog_found();
+    // A duplicate catalog never expands its workspace members, matching the
+    // old early return in `collect_project`.
+    if !seen.insert(display_path(&canonical(dir))) {
         return;
     }
-    let id = project.id.clone();
     let package_path = dir.join("package.json");
-    projects.push(project);
-
     if package_path.exists() {
         let members = workspace_members(dir, &package_path);
         for member in members {
@@ -174,10 +400,35 @@ fn collect_project(
             }
             // Workspace members must be language packages — never bare-git fillers.
             if is_language_project(&member, config) {
-                collect_project(&member, Some(id.clone()), config, seen, projects);
+                discover_into(
+                    &member,
+                    Some(dir.to_path_buf()),
+                    config,
+                    seen,
+                    entries,
+                    reporter,
+                );
             }
         }
     }
+}
+
+/// Inspect one discovered catalog and push it when new. Returns the
+/// `(databases, ai_dependencies)` counts when a project was pushed.
+fn collect_one(
+    dir: &Path,
+    parent: Option<String>,
+    config: &Config,
+    seen: &mut HashSet<String>,
+    projects: &mut Vec<Project>,
+) -> Option<(usize, usize)> {
+    let project = inspect_project(dir, parent, config)?;
+    if !seen.insert(project.id.clone()) {
+        return None;
+    }
+    let counted = (project.databases.len(), project.ai_dependencies.len());
+    projects.push(project);
+    Some(counted)
 }
 
 fn inspect_project(dir: &Path, parent: Option<String>, config: &Config) -> Option<Project> {

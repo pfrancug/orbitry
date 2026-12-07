@@ -320,6 +320,28 @@ export type ScanStatus = {
   startedAt?: number | null;
   diff?: ScanDiff | null;
   error?: string | null;
+  scanProgress?: ScanProgress | null;
+  /** Latest scan-progress snapshot mirrored by the server while a scan runs. */
+  progress?: ScanProgress | null;
+};
+
+export type ScanPhase = "catalogs" | "contents";
+export type ScanAreaKey = "applications" | "databases" | "models";
+export type ScanAreaState = "pending" | "running" | "done" | "error";
+export type ScanAreaProgress = {
+  key: ScanAreaKey;
+  state: ScanAreaState;
+  found: number;
+  error: string | null;
+};
+/** Payload of a `scan-progress` server event (coalesced; render latest only). */
+export type ScanProgress = {
+  phase: ScanPhase;
+  catalogsFound: number;
+  catalogsTotal: number | null;
+  catalogsDone: number | null;
+  areas: ScanAreaProgress[];
+  scanComplete: boolean;
 };
 
 export type ComposeService = {
@@ -345,6 +367,7 @@ export type ProjectsResponse = {
   groups: RepoGroup[];
   warnings?: AppWarning[];
   scan?: ScanStatus;
+  scanProgress?: ScanProgress | null;
   appAutostart?: AppAutostartReport;
   compose?: ComposeProject[];
 };

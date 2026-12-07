@@ -1,5 +1,7 @@
 import { fetchRuns, startInstall as requestInstall, startRun, stopAllRuns, stopRun } from "./api";
-import { applyAppAutostartReport, dash, startBlockReason } from "./dashboard.svelte";
+import { applyAppAutostartReport } from "./dashboard/autostart.svelte";
+import { dash } from "./dashboard/state.svelte";
+import { startBlockReason } from "./dashboard/visibility.svelte";
 import { groupNameFor } from "./format";
 import { loadRecent, rememberRecent } from "./recent";
 import type { AppWarning, ProjectPart, RepoGroup, Run, ScanAreaKey, ScanAreaProgress, ScanAreaState, ScanPhase, ScanProgress } from "./types";
@@ -26,7 +28,7 @@ const SCAN_AREA_STATES: ScanAreaState[] = ["pending", "running", "done", "error"
 
 /**
  * Single ingress for `scan-progress` server events (see startScanProgressEvents
- * and the scan poll in dashboard.svelte.ts). Defensive: unknown keys/areas are
+ * and the scan poll in dashboard/scan.svelte.ts). Defensive: unknown keys/areas are
  * ignored, missing areas render as pending, catalogsTotal null stays null
  * (indeterminate catalogs phase), scanComplete clears the status surface.
  */
@@ -117,7 +119,7 @@ let scanProgressTimer: ReturnType<typeof setTimeout> | null = null;
 /**
  * Subscribe to `scan-progress` snapshots over WebSocket. Reconnects a few times
  * with backoff, then stops quietly (an older server without the endpoint must
- * not loop forever); the payload ingress in dashboard.svelte.ts (existing scan
+ * not loop forever); the payload ingress in dashboard/scan.svelte.ts (existing scan
  * poll, `scan.progress` mirror) feeds the same applyScanProgressEvent.
  */
 export function startScanProgressEvents(): () => void {

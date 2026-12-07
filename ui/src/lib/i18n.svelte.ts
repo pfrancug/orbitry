@@ -619,6 +619,12 @@ const en: Record<string, string> = {
   "logs.pick": "Select a process to stream logs.",
   "logs.noOutput": "No output.",
   "logs.noOutputRunning": "No output — this process may not write to the console.",
+  "logs.loading": "Loading logs…",
+  "logs.loadError": "Could not load logs.",
+  "logs.retry": "Retry",
+  "logs.autoScrollPaused": "Auto-scroll paused",
+  "logs.resumeAutoScroll": "Resume",
+  "logs.viewerLabel": "Process log output",
 };
 
 const pl: Record<string, string> = {
@@ -1159,6 +1165,12 @@ const pl: Record<string, string> = {
   "logs.pick": "Wybierz proces, aby strumieniować logi.",
   "logs.noOutput": "Brak wyjścia.",
   "logs.noOutputRunning": "Brak wyjścia — ten proces może nie pisać do konsoli.",
+  "logs.loading": "Ładowanie logów…",
+  "logs.loadError": "Nie udało się wczytać logów.",
+  "logs.retry": "Ponów",
+  "logs.autoScrollPaused": "Automatyczne przewijanie wstrzymane",
+  "logs.resumeAutoScroll": "Wznów",
+  "logs.viewerLabel": "Wyjście logów procesu",
 };
 
 export const messages = { en, pl };

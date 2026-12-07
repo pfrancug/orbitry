@@ -2098,6 +2098,7 @@ dependencies = [
  "os_pipe",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
  "sysinfo",
  "tokio",
  "toml 0.8.2",

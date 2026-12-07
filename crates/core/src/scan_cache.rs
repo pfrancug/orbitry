@@ -45,10 +45,27 @@ pub fn config_fingerprint(config: &Config) -> String {
         })
         .collect();
     patterns.sort();
+    let mut bridge_opt_in_roots: Vec<String> = config
+        .bridge_opt_in_roots
+        .iter()
+        .map(|root| normalize_path_str(root).to_ascii_lowercase())
+        .collect();
+    bridge_opt_in_roots.sort();
+    bridge_opt_in_roots.dedup();
+    let mut bridge_opt_in_projects: Vec<String> = config
+        .bridge_opt_in_projects
+        .iter()
+        .map(|root| normalize_path_str(root).to_ascii_lowercase())
+        .collect();
+    bridge_opt_in_projects.sort();
+    bridge_opt_in_projects.dedup();
     serde_json::to_string(&serde_json::json!({
         "roots": roots,
         "patterns": patterns,
         "ahkPlugin": config.ahk_plugin,
+        "configBridge": config.config_bridge,
+        "bridgeOptInRoots": bridge_opt_in_roots,
+        "bridgeOptInProjects": bridge_opt_in_projects,
     }))
         .unwrap_or_default()
 }
@@ -65,7 +82,11 @@ fn fingerprints_compatible(stored: &str, current: &str) -> bool {
         Ok(value) => value,
         Err(_) => return false,
     };
-    stored.get("roots") == current.get("roots") && stored.get("patterns") == current.get("patterns")
+    stored.get("roots") == current.get("roots")
+        && stored.get("patterns") == current.get("patterns")
+        && stored.get("configBridge") == current.get("configBridge")
+        && stored.get("bridgeOptInRoots") == current.get("bridgeOptInRoots")
+        && stored.get("bridgeOptInProjects") == current.get("bridgeOptInProjects")
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

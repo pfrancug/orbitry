@@ -16,6 +16,7 @@ tokio = { version = "1", features = ["fs", "io-util", "macros", "net", "process"
 toml = "0.8"
 uuid = { version = "1", features = ["v4"] }
 os_pipe = "1"
+sha2 = "0.10"
 sysinfo = "0.33"
 
 [target.'cfg(windows)'.dependencies]

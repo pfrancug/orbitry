@@ -294,7 +294,7 @@ where
     F: FnMut(&ScanProgress),
 {
     crate::git::clear_git_cache();
-    let _bridge = crate::bridge::begin(config.config_bridge, &config.roots);
+    let _bridge = crate::bridge::begin(config);
     let mut reporter = ScanProgressReporter::new(sink);
     reporter.emit(true);
 

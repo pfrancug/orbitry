@@ -1,7 +1,8 @@
 use std::collections::HashMap;
+use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::Mutex;
+use std::sync::{Mutex, OnceLock};
 
 use serde::{Deserialize, Serialize};
 
@@ -69,8 +70,56 @@ pub fn find_git_root(start: &Path) -> Option<PathBuf> {
     None
 }
 
+/// Absolute, canonicalized `git` executable, resolved once. Relative PATH
+/// entries are skipped, so a planted `git.exe` in a scanned project (the
+/// process `cwd`) can never shadow the real tool.
+fn git_exe() -> Option<&'static PathBuf> {
+    static GIT_EXE: OnceLock<Option<PathBuf>> = OnceLock::new();
+    GIT_EXE.get_or_init(resolve_git_exe).as_ref()
+}
+
+fn resolve_git_exe() -> Option<PathBuf> {
+    let exe = if cfg!(windows) { "git.exe" } else { "git" };
+    if let Some(path) = std::env::var_os("PATH") {
+        for dir in std::env::split_paths(&path) {
+            if !dir.is_absolute() {
+                continue;
+            }
+            if let Ok(found) = fs::canonicalize(dir.join(exe)) {
+                return Some(found);
+            }
+        }
+    }
+    let mut extras: Vec<PathBuf> = Vec::new();
+    if cfg!(windows) {
+        if let Some(program_files) = std::env::var_os("ProgramFiles") {
+            extras.push(
+                PathBuf::from(program_files)
+                    .join("Git")
+                    .join("cmd")
+                    .join(exe),
+            );
+        }
+        if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+            extras.push(
+                PathBuf::from(local)
+                    .join("Programs")
+                    .join("Git")
+                    .join("cmd")
+                    .join(exe),
+            );
+        }
+    } else {
+        for dir in ["/usr/bin", "/bin", "/usr/local/bin"] {
+            extras.push(PathBuf::from(dir).join(exe));
+        }
+    }
+    extras.into_iter().find_map(|path| fs::canonicalize(path).ok())
+}
+
 fn git(dir: &Path, args: &[&str]) -> Option<String> {
-    let mut command = Command::new("git");
+    let exe = git_exe()?;
+    let mut command = Command::new(exe);
     command.args(args).current_dir(dir);
     // A GUI-subsystem exe has no console, so every git call would otherwise
     // pop up its own console window. Keep them hidden.

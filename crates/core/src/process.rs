@@ -4,7 +4,8 @@
 //! ConPTY plus npm trees and a reliable tree-kill is painful, and a hidden
 //! `cmd /C` with `CREATE_NO_WINDOW` already avoids new console windows.
 
-use std::path::Path;
+use std::fs;
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
 
 use serde::{Deserialize, Serialize};
@@ -169,8 +170,18 @@ pub fn ahk_command_label(exe: &Path, script: &Path) -> String {
 }
 
 /// Spawn AutoHotkey with a script path. Uses CREATE_NO_WINDOW on Windows.
+/// The interpreter resolves to an absolute canonical path before `cwd` is
+/// set, so a bare or relative name can never resolve inside the project.
 pub fn ahk_command(exe: &Path, script: &Path, cwd: &Path) -> tokio::process::Command {
-    let mut cmd = tokio::process::Command::new(exe);
+    let program = if exe.is_absolute() {
+        canonical_file(exe).unwrap_or_else(|| exe.to_path_buf())
+    } else {
+        exe.file_name()
+            .and_then(|name| name.to_str())
+            .and_then(resolve_tool)
+            .unwrap_or_else(|| bogus_tool_path(&exe.to_string_lossy()))
+    };
+    let mut cmd = tokio::process::Command::new(program);
     #[cfg(windows)]
     {
         cmd.creation_flags(crate::logpump::detach_creation_flags());
@@ -186,19 +197,161 @@ pub fn ahk_command(exe: &Path, script: &Path, cwd: &Path) -> tokio::process::Com
     cmd
 }
 
-/// `pm run <script>` in `cwd`, without opening a new console window.
-pub fn script_command(pm: &str, script: &str, cwd: &Path) -> tokio::process::Command {
+/// Canonicalize an existing file; `None` when missing or not a file.
+/// Windows canonical paths carry a verbatim prefix that `cmd /C`
+/// rejects, so it is stripped; the result stays absolute and canonical.
+fn canonical_file(path: &Path) -> Option<PathBuf> {
+    let found = fs::canonicalize(path).ok()?;
+    found.is_file().then(|| strip_verbatim_prefix(found))
+}
+
+#[cfg(windows)]
+fn strip_verbatim_prefix(path: PathBuf) -> PathBuf {
+    let text = path.to_string_lossy();
+    if let Some(rest) = text.strip_prefix("\\\\?\\UNC\\") {
+        PathBuf::from(format!("\\\\{rest}"))
+    } else if let Some(rest) = text.strip_prefix("\\\\?\\") {
+        PathBuf::from(rest.to_string())
+    } else {
+        path
+    }
+}
+
+#[cfg(not(windows))]
+fn strip_verbatim_prefix(path: PathBuf) -> PathBuf {
+    path
+}
+
+#[cfg(windows)]
+fn system_dirs() -> Vec<PathBuf> {
+    std::env::var_os("SystemRoot")
+        .or_else(|| std::env::var_os("windir"))
+        .map(|root| PathBuf::from(root).join("System32"))
+        .filter(|dir| dir.is_absolute())
+        .into_iter()
+        .collect()
+}
+
+#[cfg(not(windows))]
+fn system_dirs() -> Vec<PathBuf> {
+    ["/usr/bin", "/bin", "/usr/local/bin"]
+        .into_iter()
+        .map(PathBuf::from)
+        .collect()
+}
+
+/// Candidate file names for `name` in one directory. On Windows a bare
+/// name carries no extension, so `PATHEXT` extensions come first (the
+/// extensionless `npm` shell shim next to `npm.cmd` must not win); the
+/// exact name is the last resort. Other platforms try the exact name.
+fn tool_candidates(dir: &Path, name: &str) -> Vec<PathBuf> {
+    let mut candidates = Vec::new();
+    #[cfg(windows)]
+    {
+        if Path::new(name).extension().is_none() {
+            let pathext = std::env::var_os("PATHEXT")
+                .map(|value| value.to_string_lossy().into_owned())
+                .unwrap_or_else(|| {
+                    ".COM;.EXE;.BAT;.CMD;.VBS;.VBE;.JS;.JSE;.WSF;.WSH;.MSC".to_string()
+                });
+            for ext in pathext.split(';') {
+                let ext = ext.trim();
+                if ext.is_empty() {
+                    continue;
+                }
+                let ext = if ext.starts_with('.') {
+                    ext.to_string()
+                } else {
+                    format!(".{ext}")
+                };
+                candidates.push(dir.join(format!("{name}{ext}")));
+            }
+        }
+    }
+    candidates.push(dir.join(name));
+    candidates
+}
+
+/// Resolve a bare tool name to an absolute canonical path BEFORE the
+/// caller sets a project directory as cwd (same pattern as the bridge
+/// and git tool lookup): only absolute `PATH` entries and system
+/// locations are consulted, so a planted executable in the project
+/// directory can never shadow the real tool. Absolute inputs are
+/// canonicalized; relative paths are refused. `None` when not found.
+fn resolve_tool(name: &str) -> Option<PathBuf> {
+    let path = Path::new(name);
+    if path.is_absolute() {
+        return canonical_file(path);
+    }
+    if path.components().count() != 1 {
+        return None;
+    }
+    let mut dirs: Vec<PathBuf> = Vec::new();
+    if let Some(path_env) = std::env::var_os("PATH") {
+        dirs.extend(std::env::split_paths(&path_env).filter(|dir| dir.is_absolute()));
+    }
+    dirs.extend(system_dirs());
+    for dir in dirs {
+        for candidate in tool_candidates(&dir, name) {
+            if let Some(found) = canonical_file(&candidate) {
+                return Some(found);
+            }
+        }
+    }
+    None
+}
+
+/// Absolute path under a system directory that resolution already
+/// proved absent (it is searched last), used as the program when a
+/// tool cannot be resolved: spawning it fails instead of ever falling
+/// back to a bare name looked up in the project cwd.
+fn bogus_tool_path(name: &str) -> PathBuf {
+    let file = Path::new(name)
+        .file_name()
+        .map(|file| file.to_string_lossy().into_owned())
+        .filter(|file| !file.is_empty())
+        .unwrap_or_else(|| "missing-tool".to_string());
+    if let Some(dir) = system_dirs().into_iter().next() {
+        return dir.join(&file);
+    }
+    std::env::current_exe()
+        .ok()
+        .and_then(|exe| exe.parent().map(|parent| parent.join(&file)))
+        .unwrap_or_else(|| PathBuf::from(file))
+}
+
+fn cmd_exe_path() -> PathBuf {
+    resolve_tool("cmd.exe").unwrap_or_else(|| bogus_tool_path("cmd.exe"))
+}
+
+/// `<pm> <tail>` in `cwd`, without opening a new console window. `pm`
+/// resolves to an absolute canonical path first; when it cannot be
+/// resolved the spawned program is an absolute system path that does
+/// not exist, so the spawn fails (the manager reports the failed
+/// `spawn <pm> ...` command) instead of resolving a bare name inside
+/// the project directory.
+fn pm_command(pm: &str, tail: &[&str], cwd: &Path) -> tokio::process::Command {
     let mut cmd = if cfg!(windows) {
-        let mut command = tokio::process::Command::new("cmd");
-        command.args(["/C", pm, "run", script]);
+        let mut command = tokio::process::Command::new(cmd_exe_path());
+        command.arg("/C");
+        match resolve_tool(pm) {
+            Some(resolved) => {
+                command.arg(&resolved);
+            }
+            None => {
+                command.arg(bogus_tool_path(pm));
+            }
+        }
+        command.args(tail);
         #[cfg(windows)]
         {
             command.creation_flags(crate::logpump::detach_creation_flags());
         }
         command
     } else {
-        let mut command = tokio::process::Command::new(pm);
-        command.args(["run", script]);
+        let mut command =
+            tokio::process::Command::new(resolve_tool(pm).unwrap_or_else(|| bogus_tool_path(pm)));
+        command.args(tail);
         crate::logpump::apply_detach_flags_tokio(&mut command);
         command
     };
@@ -210,6 +363,11 @@ pub fn script_command(pm: &str, script: &str, cwd: &Path) -> tokio::process::Com
         .stdin(Stdio::null())
         .kill_on_drop(false);
     cmd
+}
+
+/// `pm run <script>` in `cwd`, without opening a new console window.
+pub fn script_command(pm: &str, script: &str, cwd: &Path) -> tokio::process::Command {
+    pm_command(pm, &["run", script], cwd)
 }
 
 pub fn install_command_label(pm: &str) -> String {
@@ -218,28 +376,7 @@ pub fn install_command_label(pm: &str) -> String {
 
 /// `pm install` in `cwd`, without opening a new console window.
 pub fn install_command(pm: &str, cwd: &Path) -> tokio::process::Command {
-    let mut cmd = if cfg!(windows) {
-        let mut command = tokio::process::Command::new("cmd");
-        command.args(["/C", pm, "install"]);
-        #[cfg(windows)]
-        {
-            command.creation_flags(crate::logpump::detach_creation_flags());
-        }
-        command
-    } else {
-        let mut command = tokio::process::Command::new(pm);
-        command.args(["install"]);
-        crate::logpump::apply_detach_flags_tokio(&mut command);
-        command
-    };
-    cmd.current_dir(cwd)
-        .env("FORCE_COLOR", "1")
-        .env("npm_config_color", "always")
-        .env("TERM", "xterm-256color")
-        .env("PATH", path_with_node_bins(cwd))
-        .stdin(Stdio::null())
-        .kill_on_drop(false);
-    cmd
+    pm_command(pm, &["install"], cwd)
 }
 
 /// Prepend ancestor `node_modules/.bin` folders so hoisted workspace binaries resolve.

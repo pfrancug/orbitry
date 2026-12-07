@@ -3,6 +3,7 @@
 //! These spawn visible UI only in response to an explicit API call from the
 //! dashboard. Verification must never invoke them.
 
+use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
@@ -211,7 +212,9 @@ fn open_terminal_windows(path: &Path) -> Result<(), String> {
     {
         return spawn_detached(&wt, &["-d", &dir], Some(path), true);
     }
-    let mut cmd = Command::new("cmd.exe");
+    let cmd_exe = system_tool("cmd.exe")
+        .ok_or_else(|| "cmd.exe was not found in System32".to_string())?;
+    let mut cmd = Command::new(&cmd_exe);
     cmd.args(["/K", "cd", "/d", &dir]);
     cmd.current_dir(path);
     cmd.stdin(Stdio::null());
@@ -245,17 +248,22 @@ fn open_vscode_windows(path: &Path) -> Result<(), String> {
 #[cfg(windows)]
 fn windows_home_bin(relative: &str) -> Option<PathBuf> {
     let local = std::env::var_os("LOCALAPPDATA")?;
-    let path = PathBuf::from(local).join(relative);
-    path.is_file().then_some(path)
+    if PathBuf::from(&local).join(relative).is_absolute() {
+        fs::canonicalize(PathBuf::from(local).join(relative)).ok()
+    } else {
+        None
+    }
 }
 
 #[cfg(windows)]
 fn program_files(relative: &str) -> Option<PathBuf> {
     for key in ["ProgramFiles", "ProgramFiles(x86)", "ProgramW6432"] {
         if let Some(root) = std::env::var_os(key) {
-            let path = PathBuf::from(root).join(relative);
-            if path.is_file() {
-                return Some(path);
+            let candidate = PathBuf::from(root).join(relative);
+            if candidate.is_absolute() {
+                if let Ok(found) = fs::canonicalize(candidate) {
+                    return Some(found);
+                }
             }
         }
     }
@@ -290,19 +298,51 @@ fn open_terminal_linux(path: &Path) -> Result<(), String> {
 fn look_on_path(names: &[&str]) -> Option<PathBuf> {
     let path = std::env::var_os("PATH")?;
     for dir in std::env::split_paths(&path) {
+        // Relative PATH entries (including an empty entry = cwd) are
+        // skipped so a planted executable in the project directory that
+        // becomes the child cwd cannot shadow the real tool.
+        if !dir.is_absolute() {
+            continue;
+        }
         for name in names {
-            let candidate = dir.join(name);
-            if candidate.is_file() {
-                return Some(candidate);
+            if let Ok(found) = fs::canonicalize(dir.join(name)) {
+                return Some(found);
             }
         }
     }
     None
 }
 
+#[cfg(windows)]
+fn system_tool(name: &str) -> Option<PathBuf> {
+    let root = std::env::var_os("SystemRoot").or_else(|| std::env::var_os("windir"))?;
+    fs::canonicalize(PathBuf::from(root).join("System32").join(name)).ok()
+}
+
+#[cfg(not(windows))]
+fn system_tool(name: &str) -> Option<PathBuf> {
+    ["/usr/bin", "/bin", "/usr/local/bin"]
+        .into_iter()
+        .map(|dir| PathBuf::from(dir).join(name))
+        .find_map(|path| fs::canonicalize(path).ok())
+}
+
+/// Resolve a tool to an absolute canonical path BEFORE the caller sets the
+/// project directory as cwd. Absolute inputs are canonicalized; bare names
+/// resolve through system locations and absolute PATH entries only.
+fn absolute_tool(bin: &Path) -> Option<PathBuf> {
+    if bin.is_absolute() {
+        return fs::canonicalize(bin).ok();
+     }
+    let name = bin.to_string_lossy();
+    system_tool(&name).or_else(|| look_on_path(&[&name]))
+}
+
 #[cfg_attr(windows, allow(dead_code))]
 fn spawn_visible(bin: &str, args: &[&str], cwd: Option<&Path>) -> Result<(), String> {
-    let mut cmd = Command::new(bin);
+    let resolved = absolute_tool(Path::new(bin))
+        .ok_or_else(|| format!("open {bin}: tool was not found"))?;
+    let mut cmd = Command::new(&resolved);
     cmd.args(args);
     if let Some(cwd) = cwd {
         cmd.current_dir(cwd);
@@ -319,7 +359,9 @@ fn spawn_detached(
     cwd: Option<&Path>,
     hide_console: bool,
 ) -> Result<(), String> {
-    let mut cmd = Command::new(bin);
+    let resolved = absolute_tool(bin)
+        .ok_or_else(|| format!("open {}: tool was not found", bin.display()))?;
+    let mut cmd = Command::new(&resolved);
     cmd.args(args);
     if let Some(cwd) = cwd {
         cmd.current_dir(cwd);

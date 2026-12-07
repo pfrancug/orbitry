@@ -471,6 +471,12 @@ struct ConfigBody {
     port_overrides: Option<Vec<PortOverride>>,
     #[serde(default)]
     config_bridge: Option<ConfigBridgeMode>,
+    /// Replaces the bridge opt-in root list when present. Omitted keeps the saved list.
+    #[serde(default)]
+    bridge_opt_in_roots: Option<Vec<String>>,
+    /// Replaces the bridge opt-in project list when present. Omitted keeps the saved list.
+    #[serde(default)]
+    bridge_opt_in_projects: Option<Vec<String>>,
     #[serde(default)]
     auto_check_updates: Option<bool>,
     #[serde(default)]
@@ -536,6 +542,12 @@ async fn put_config(
         script_patterns: body.script_patterns,
         port_overrides: body.port_overrides.unwrap_or_else(|| existing.port_overrides.clone()),
         config_bridge: body.config_bridge.unwrap_or(existing.config_bridge),
+        bridge_opt_in_roots: body
+            .bridge_opt_in_roots
+            .unwrap_or_else(|| existing.bridge_opt_in_roots.clone()),
+        bridge_opt_in_projects: body
+            .bridge_opt_in_projects
+            .unwrap_or_else(|| existing.bridge_opt_in_projects.clone()),
         auto_check_updates: body
             .auto_check_updates
             .unwrap_or(existing.auto_check_updates),
@@ -581,6 +593,7 @@ async fn put_config(
     }
     config.normalize_autostart_apps();
     config.normalize_ignored_projects();
+    config.normalize_bridge_opt_ins();
     config.roots = config
         .roots
         .into_iter()
@@ -605,7 +618,9 @@ async fn put_config(
     }
     let roots_or_patterns_changed =
         config.roots != existing.roots || config.script_patterns != existing.script_patterns;
-    let bridge_changed = config.config_bridge != existing.config_bridge;
+    let bridge_changed = config.config_bridge != existing.config_bridge
+        || config.bridge_opt_in_roots != existing.bridge_opt_in_roots
+        || config.bridge_opt_in_projects != existing.bridge_opt_in_projects;
     let ahk_changed = config.ahk_plugin != existing.ahk_plugin;
     let overrides_changed = config.port_overrides != existing.port_overrides;
     let models_docs_changed = config.models_include_docs != existing.models_include_docs;
@@ -988,14 +1003,71 @@ async fn post_pick_folder() -> Result<impl IntoResponse, (StatusCode, String)> {
 }
 
 async fn post_open(
+    State(state): State<Arc<AppState>>,
     Json(body): Json<OpenRequest>,
 ) -> Result<StatusCode, (StatusCode, String)> {
-    let path = PathBuf::from(body.path.trim());
-    let result = tokio::task::spawn_blocking(move || match body.kind.as_str() {
-        "terminal" => crate::open::open_in_terminal(&path),
-        "vscode" => crate::open::open_in_vscode(&path),
-        "cursor" => crate::open::open_in_cursor(&path),
-        "explorer" => crate::open::open_in_explorer(&path),
+    // Kind check first (no state change), then the path allowlist: only
+    // canonical configured roots and scanned project directories may be
+    // opened; anything else is a 403 before any process is spawned.
+    match body.kind.as_str() {
+        "terminal" | "vscode" | "cursor" | "explorer" => {}
+        other => {
+            return Err((
+                StatusCode::BAD_REQUEST,
+                format!("unknown open kind: {other}"),
+            ))
+        }
+    }
+    let requested = PathBuf::from(body.path.trim());
+    let canonical_path = std::fs::canonicalize(&requested).map_err(|_| {
+        (
+            StatusCode::NOT_FOUND,
+            format!("folder not found: {}", requested.display()),
+        )
+    })?;
+    if !canonical_path.is_dir() {
+        return Err((
+            StatusCode::NOT_FOUND,
+            format!("folder not found: {}", requested.display()),
+        ));
+    }
+    let mut allowed: Vec<PathBuf> = Vec::new();
+    if let Ok(config) = load_config(&state.config_path) {
+        for root in &config.roots {
+            if let Ok(canonical_root) = std::fs::canonicalize(root) {
+                allowed.push(canonical_root);
+            }
+        }
+    }
+    if let Ok(inventory) = state.inventory.lock() {
+        for project in &inventory.projects {
+            if let Ok(canonical_project) = std::fs::canonicalize(&project.path) {
+                allowed.push(canonical_project);
+            }
+        }
+        for group in &inventory.groups {
+            if let Ok(canonical_group) = std::fs::canonicalize(&group.path) {
+                allowed.push(canonical_group);
+            }
+            for part in &group.parts {
+                if let Ok(canonical_part) = std::fs::canonicalize(&part.path) {
+                    allowed.push(canonical_part);
+                }
+            }
+        }
+    }
+    if !allowed.iter().any(|base| canonical_path.starts_with(base)) {
+        return Err((
+            StatusCode::FORBIDDEN,
+            "path is outside the configured roots and scanned projects".to_string(),
+        ));
+    }
+    let kind = body.kind.clone();
+    let result = tokio::task::spawn_blocking(move || match kind.as_str() {
+        "terminal" => crate::open::open_in_terminal(&canonical_path),
+        "vscode" => crate::open::open_in_vscode(&canonical_path),
+        "cursor" => crate::open::open_in_cursor(&canonical_path),
+        "explorer" => crate::open::open_in_explorer(&canonical_path),
         other => Err(format!("unknown open kind: {other}")),
     })
     .await
@@ -1347,7 +1419,7 @@ fn config_response(state: &AppState, mut config: Config) -> ConfigResponse {
     // Never send the hash to the client.
     config.lan_password_hash.clear();
     ConfigResponse {
-        bridge_status: bridge_status(config.config_bridge),
+        bridge_status: bridge_status(&config),
         ahk_status: ahk_status(&config),
         default_patterns: orbitry_core::default_kind_patterns()
             .into_iter()

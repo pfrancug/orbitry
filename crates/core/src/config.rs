@@ -58,13 +58,15 @@ impl PortOverride {
     }
 }
 
-/// Node.js plugin toggle. Plain on/off from 0.14.1; older `"auto"` is migrated
-/// on load (on when Node + plugin were effectively available, otherwise off).
+/// Node.js plugin toggle. Plain on/off; the default is Off. Even when On,
+/// the bridge runs for a root/project only when that root or project is
+/// explicitly listed in `bridge_opt_in_roots` / `bridge_opt_in_projects`.
+/// Older `"auto"` values parse as Off (see the migration in `load_config`).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum ConfigBridgeMode {
-    #[default]
     On,
+    #[default]
     Off,
 }
 
@@ -81,9 +83,10 @@ impl<'de> Deserialize<'de> for ConfigBridgeMode {
     {
         let raw = String::deserialize(deserializer)?;
         match raw.trim().to_ascii_lowercase().as_str() {
-            "off" => Ok(Self::Off),
-            // "auto" is accepted so older configs parse; load_config rewrites it.
-            "on" | "auto" | "" => Ok(Self::On),
+            "on" => Ok(Self::On),
+            // "auto"/"" are accepted so older configs parse; they mean Off —
+            // the bridge is opt-in per root/project, never automatic.
+            "off" | "auto" | "" => Ok(Self::Off),
             other => Err(serde::de::Error::unknown_variant(
                 other,
                 &["on", "off"],
@@ -199,6 +202,15 @@ pub struct Config {
     pub port_overrides: Vec<PortOverride>,
     #[serde(default)]
     pub config_bridge: ConfigBridgeMode,
+    /// Roots explicitly opted in to bridge execution. Empty (the default for
+    /// older configs) means the bridge never runs for any root. A project
+    /// under one of these roots (canonical prefix) is opted in.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub bridge_opt_in_roots: Vec<String>,
+    /// Individual project directories explicitly opted in to bridge
+    /// execution, independent of their root. Empty by default.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub bridge_opt_in_projects: Vec<String>,
     #[serde(default = "default_true", skip_serializing_if = "is_true")]
     pub auto_check_updates: bool,
     #[serde(default = "default_log_limit_mb")]
@@ -246,7 +258,9 @@ impl Default for Config {
             roots: Vec::new(),
             script_patterns: Vec::new(),
             port_overrides: Vec::new(),
-            config_bridge: ConfigBridgeMode::On,
+            config_bridge: ConfigBridgeMode::Off,
+            bridge_opt_in_roots: Vec::new(),
+            bridge_opt_in_projects: Vec::new(),
             auto_check_updates: true,
             log_limit_mb: default_log_limit_mb(),
             autostart_apps: Vec::new(),
@@ -315,6 +329,16 @@ impl Config {
             paths_equal(id, group_id) || paths_equal(id, path) || id == name
         })
     }
+
+    pub fn normalize_bridge_opt_ins(&mut self) {
+        normalize_id_list(&mut self.bridge_opt_in_roots);
+        normalize_id_list(&mut self.bridge_opt_in_projects);
+    }
+
+    /// True when any root or project was explicitly opted in to bridge execution.
+    pub fn has_bridge_opt_ins(&self) -> bool {
+        !self.bridge_opt_in_roots.is_empty() || !self.bridge_opt_in_projects.is_empty()
+    }
 }
 
 fn normalize_id_list(ids: &mut Vec<String>) {
@@ -358,6 +382,8 @@ pub fn load_config(path: &Path) -> Result<Config, String> {
     let migrated = migrate_config_value(&mut value);
     let config: Config =
         serde_json::from_value(value).map_err(|err| format!("parse {}: {err}", path.display()))?;
+    let mut config = config;
+    config.normalize_bridge_opt_ins();
     if migrated {
         // Persist on/off so older "auto" does not linger on disk.
         let _ = save_config(path, &config);
@@ -377,10 +403,11 @@ fn migrate_config_value(value: &mut serde_json::Value) -> bool {
         .and_then(|item| item.as_str())
         .unwrap_or("");
     if bridge.eq_ignore_ascii_case("auto") {
-        let on = crate::bridge::deps_available();
+        // Legacy "auto" no longer enables the bridge: execution requires an
+        // explicit opt-in per root/project. Rewrite to plain "off" on load.
         obj.insert(
             "configBridge".to_string(),
-            serde_json::Value::String(if on { "on" } else { "off" }.to_string()),
+            serde_json::Value::String("off".to_string()),
         );
         changed = true;
     }

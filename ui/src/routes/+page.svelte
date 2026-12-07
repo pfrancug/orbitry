@@ -1,7 +1,7 @@
 <script lang="ts">
   import { goto } from "$app/navigation";
   import { dash, startBlockReason, visibleWarnings } from "$lib/dashboard.svelte";
-  import { i18n, t } from "$lib/i18n.svelte";
+  import { i18n, t, tPlural } from "$lib/i18n.svelte";
   import {
     displayRunPorts,
     findPart,
@@ -81,8 +81,7 @@
 
   function processCount(n: number): string {
     if (n === 0) return t("overview.none");
-    if (n == 1) return `1 ${t("overview.process.one")}`;
-    return `${n} ${t("overview.process.many")}`;
+    return `${n} ${tPlural("overview.process", n)}`;
   }
 
   function partLabel(run: Run): string {
@@ -135,7 +134,7 @@
   <div class="kpi" class:live={running.length > 0}>
     <span class="kpi-label"><Icon name="activity" size={14} /> {t("overview.kpi.running")}</span>
     <b>{running.length}</b>
-    <em>{dash.loading ? t("overview.kpi.scanning") : t("overview.kpi.projects", { count: dash.groups.length })}</em>
+    <em>{dash.loading ? t("overview.kpi.scanning") : tPlural("overview.kpi.projects", dash.groups.length)}</em>
   </div>
   <div class="kpi">
     <span class="kpi-label"><Icon name="port" size={14} /> {t("overview.kpi.ports")}</span>
@@ -145,7 +144,7 @@
   <div class="kpi" class:ok={healthy > 0}>
     <span class="kpi-label"><Icon name="heart" size={14} /> {t("overview.kpi.healthy")}</span>
     <b>{healthy}</b>
-    <em>{t("overview.kpi.healthySub", { count: running.length })}</em>
+    <em>{tPlural("overview.kpi.healthySub", running.length)}</em>
   </div>
   <div class="kpi" class:alert={unhealthy > 0}>
     <span class="kpi-label"><Icon name="alert" size={14} /> {t("overview.kpi.issues")}</span>

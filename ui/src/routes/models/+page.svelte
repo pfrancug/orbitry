@@ -2,7 +2,7 @@
   import Icon from "$lib/components/Icon.svelte";
   import { dash } from "$lib/dashboard.svelte";
   import { fmtBytes, formatCheckedAt, scannedProjectNameForUsage, shortPath } from "$lib/format";
-  import { i18n, t } from "$lib/i18n.svelte";
+  import { i18n, t, tPlural } from "$lib/i18n.svelte";
   import { models, modelsScanning, rescanModels } from "$lib/models.svelte";
   import type { ModelUsage, ModelsInventory } from "$lib/types";
 
@@ -197,7 +197,7 @@
     <section class="models-summary" aria-label={t("models.totals")}>
       <div>
         <strong>{rows.length}</strong>
-        <span class="muted">{rows.length === 1 ? t("models.card.model") : t("models.card.models")}</span>
+        <span class="muted">{tPlural("models.card.model", rows.length)}</span>
       </div>
       <div>
         <strong>{fmtBytes(inventory.grandTotalBytes)}</strong>
@@ -205,7 +205,7 @@
       </div>
       <div>
         <strong>{sourceCount}</strong>
-        <span class="muted">{sourceCount === 1 ? t("models.card.source") : t("models.card.sources")}</span>
+        <span class="muted">{tPlural("models.card.source", sourceCount)}</span>
       </div>
     </section>
 

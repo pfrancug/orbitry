@@ -6,7 +6,7 @@
     fmtBytes,
     groupDatabases,
   } from "$lib/format";
-  import { i18n, t } from "$lib/i18n.svelte";
+  import { i18n, t, tPlural } from "$lib/i18n.svelte";
   import type { DatabaseInfo, RepoGroup } from "$lib/types";
 
   const locale = $derived(i18n.locale);
@@ -113,11 +113,11 @@
     <section class="db-summary" aria-label={t("databases.totals")}>
       <div>
         <strong>{buckets.length}</strong>
-        <span class="muted">{buckets.length === 1 ? t("databases.card.project") : t("databases.card.projects")}</span>
+        <span class="muted">{tPlural("databases.card.project", buckets.length)}</span>
       </div>
       <div>
         <strong>{dbCount}</strong>
-        <span class="muted">{dbCount === 1 ? t("databases.card.database") : t("databases.card.databases")}</span>
+        <span class="muted">{tPlural("databases.card.database", dbCount)}</span>
       </div>
     </section>
 
@@ -143,7 +143,7 @@
             <strong>{bucket.name}</strong>
             <span class="project-count">
               {bucket.databases.length}
-              {bucket.databases.length === 1 ? t("databases.card.database") : t("databases.card.databases")}
+              {tPlural("databases.card.database", bucket.databases.length)}
             </span>
           </div>
           <div class="cell num tabular" role="cell">{formatSize(bucket.totalBytes)}</div>

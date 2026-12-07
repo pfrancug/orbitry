@@ -1,4 +1,5 @@
 import type { AppConfig, AppWarning, DatabaseInfo, DetectedScript, HealthInfo, ModelUsage, OpenInKind, OpenInTargets, PartRole, PortInfo, ProjectKind, ProjectPart, RepoGroup, Run, ScanChange, ScanDiff } from "./types";
+import { t, tPlural } from "./i18n.svelte";
 
 export function formatAgeMs(ms: number | null | undefined): string {
   if (!ms) return "just now";
@@ -30,9 +31,9 @@ export function changeLabel(item: ScanChange): string {
 export function changeSummary(diff?: Partial<ScanDiff> | null): string {
   const normalized = normalizeScanDiff(diff);
   const parts: string[] = [];
-  if (normalized.added.length) parts.push(`${normalized.added.length} new`);
-  if (normalized.changed.length) parts.push(`${normalized.changed.length} changed`);
-  if (normalized.removed.length) parts.push(`${normalized.removed.length} removed`);
+  if (normalized.added.length) parts.push(t("scan.change.new", { count: normalized.added.length }));
+  if (normalized.changed.length) parts.push(t("scan.change.changed", { count: normalized.changed.length }));
+  if (normalized.removed.length) parts.push(t("scan.change.removed", { count: normalized.removed.length }));
   const names = [...normalized.added, ...normalized.changed, ...normalized.removed].slice(0, 5).map(changeLabel);
   const extra = normalized.added.length + normalized.changed.length + normalized.removed.length - names.length;
   const list = names.join(", ") + (extra > 0 ? ` +${extra}` : "");
@@ -286,24 +287,15 @@ export function groupWarnings(warnings: AppWarning[]): WarningGroup[] {
   });
 }
 
-export function polishCount(n: number, one: string, few: string, many: string): string {
-  const abs = Math.abs(n);
-  const mod10 = abs % 10;
-  const mod100 = abs % 100;
-  if (abs === 1) return `${n} ${one}`;
-  if (mod10 >= 2 && mod10 <= 4 && (mod100 < 12 || mod100 > 14)) return `${n} ${few}`;
-  return `${n} ${many}`;
-}
-
 export function warningSummaryLabel(warnings: AppWarning[]): string {
   const issues = issueWarnings(warnings);
   const infos = warnings.filter((warning) => warning.severity === "info");
   const conflicts = issues.filter((warning) => CONFLICT_CODES.has(warning.code)).length;
   const other = issues.length - conflicts;
   const parts: string[] = [];
-  if (conflicts) parts.push(polishCount(conflicts, "konflikt", "konflikty", "konfliktów"));
-  if (other) parts.push(polishCount(other, "ostrzeżenie", "ostrzeżenia", "ostrzeżeń"));
-  if (infos.length) parts.push(polishCount(infos.length, "komunikat", "komunikaty", "komunikatów"));
+  if (conflicts) parts.push(`${conflicts} ${tPlural("alerts.conflict", conflicts)}`);
+  if (other) parts.push(`${other} ${tPlural("alerts.warning", other)}`);
+  if (infos.length) parts.push(`${infos.length} ${tPlural("alerts.message", infos.length)}`);
   return parts.join(" · ");
 }
 

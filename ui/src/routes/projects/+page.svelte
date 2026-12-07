@@ -4,7 +4,7 @@
   import { loadExpanded, toggleExpanded } from "$lib/expand";
   import { groupSearchText } from "$lib/format";
   import { runState } from "$lib/runs.svelte";
-  import { t } from "$lib/i18n.svelte";
+  import { t, tPlural } from "$lib/i18n.svelte";
   import type { RepoGroup } from "$lib/types";
   import Icon from "$lib/components/Icon.svelte";
 
@@ -58,10 +58,10 @@
       {:else if startsLocked() && dash.groups.length === 0}
         {t("projects.verifying")}
       {:else if visible.length === dash.groups.length}
-        {t("projects.count", { count: visible.length })}
+        {tPlural("projects.count", visible.length)}
         {#if running > 0}· {t("projects.running", { count: running })}{/if}
       {:else}
-        {t("projects.countFiltered", { shown: visible.length, projects: dash.groups.length })}
+        {tPlural("projects.countFiltered", dash.groups.length, { shown: visible.length, projects: dash.groups.length })}
         {#if running > 0}· {t("projects.running", { count: running })}{/if}
       {/if}
     </p>

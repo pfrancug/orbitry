@@ -1,7 +1,7 @@
 import { fetchRuns, startInstall as requestInstall, startRun, stopAllRuns, stopRun } from "./api";
-import { applyAppAutostartReport, startBlockReason } from "./dashboard.svelte";
+import { applyAppAutostartReport, dash, startBlockReason } from "./dashboard.svelte";
 import { groupNameFor } from "./format";
-import { rememberRecent } from "./recent";
+import { loadRecent, rememberRecent } from "./recent";
 import type { AppWarning, ProjectPart, RepoGroup, Run } from "./types";
 
 
@@ -34,6 +34,41 @@ export async function refreshRuns() {
   runState.runs = runs;
   runState.warnings = warnings ?? [];
   applyAppAutostartReport(appAutostart);
+  rememberRunningRuns(runs);
+}
+
+/** Run ids already stamped into the recent list by polling, so a still-running
+ * script is remembered once (at its launch) instead of on every poll, and a
+ * user-cleared recent entry is not resurrected while the run keeps going. */
+const rememberedRunIds = new Set<string>();
+
+function rememberRunningRuns(runs: Run[]) {
+  const present = new Set(runs.map((run) => run.id));
+  for (const id of rememberedRunIds) {
+    if (!present.has(id)) rememberedRunIds.delete(id);
+  }
+  // Oldest launch first, so the newest one ends up at the front of the list.
+  const running = runs
+    .filter((run) => run.status === "running")
+    .sort((a, b) => a.startedAt - b.startedAt);
+  for (const run of running) {
+    if (rememberedRunIds.has(run.id)) continue;
+    rememberedRunIds.add(run.id);
+    const existing = loadRecent().find(
+      (item) => item.partId === run.partId && item.script === run.script,
+    );
+    // Already stamped at this launch (e.g. the UI start path just did it).
+    if (existing && existing.at >= run.startedAt) continue;
+    rememberRecent(
+      {
+        partId: run.partId,
+        partName: run.partName || run.partId,
+        groupName: groupNameFor(run.partId, dash.groups),
+        script: run.script,
+      },
+      run.startedAt,
+    );
+  }
 }
 
 export function runningFor(partId: string, script?: string | null): Run | undefined {

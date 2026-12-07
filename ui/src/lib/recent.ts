@@ -31,9 +31,10 @@ export function loadRecent(): RecentScript[] {
   return items.slice(0, MAX_RECENT);
 }
 
-export function rememberRecent(entry: Omit<RecentScript, "at">): RecentScript[] {
+export function rememberRecent(entry: Omit<RecentScript, "at">, at: number = Date.now()): RecentScript[] {
+  const stamp = Number.isFinite(at) && at > 0 ? at : Date.now();
   const next = [
-    { ...entry, at: Date.now() },
+    { ...entry, at: stamp },
     ...loadRecent().filter((item) => item.partId !== entry.partId || item.script !== entry.script),
   ].slice(0, MAX_RECENT);
   try {

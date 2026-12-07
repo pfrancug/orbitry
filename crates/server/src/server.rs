@@ -449,7 +449,6 @@ async fn put_config(
             ));
         }
     }
-    let autostart_apps_provided = body.autostart_apps.is_some();
     let mut config = Config {
         roots: body.roots,
         script_patterns: body.script_patterns,
@@ -509,7 +508,15 @@ async fn put_config(
     config
         .script_patterns
         .retain(|pattern| !pattern.pattern.trim().is_empty());
-    if autostart_apps_provided {
+    // Validate autostart only when the list itself changed (same comparison
+    // pattern as roots/bridge below). The UI sends the full list on every
+    // save, so gating on presence would re-validate — and could reject —
+    // unrelated setting saves against a stale scan. Compare normalized
+    // lists on both sides so trim/dedupe alone does not count as a change.
+    let mut existing_normalized = existing.clone();
+    existing_normalized.normalize_autostart_apps();
+    let autostart_apps_changed = config.autostart_apps != existing_normalized.autostart_apps;
+    if autostart_apps_changed {
         if let Err(err) = validate_autostart_apps(&state, &mut config) {
             return Err((StatusCode::BAD_REQUEST, err));
         }

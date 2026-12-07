@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { dash, startBlockReason } from "$lib/dashboard.svelte";
+  import { bannerMessage, dash, dismissBanner, refreshAll, startBlockReason } from "$lib/dashboard.svelte";
   import {
     displayRunPorts,
     findPart,
@@ -27,6 +27,15 @@
   const recentAvailable = $derived(
     recent.filter((item) => findPart(item.partId, dash.groups)).slice(0, MAX_RECENT),
   );
+  const bannerText = $derived(bannerMessage());
+  const hasGroups = $derived(dash.groups.length > 0);
+  const loading = $derived(!hasGroups && (dash.loading || dash.refreshing));
+  const loadError = $derived(hasGroups ? null : bannerText);
+
+  function retry() {
+    dismissBanner();
+    void refreshAll(true);
+  }
 
   function runLabel(partId: string, partName: string): string {
     const part = findPart(partId, dash.groups);
@@ -43,6 +52,32 @@
     <p>{t("mobile.subtitle")}</p>
   </header>
 
+  {#if loadError}
+    <div class="empty-card" role="alert">
+      <strong>{t("mobile.loadError")}</strong>
+      <p>{loadError}</p>
+      <button
+        class="btn primary"
+        type="button"
+        disabled={dash.loading || dash.refreshing}
+        onclick={retry}
+      >
+        {dash.refreshing ? t("chrome.verifying") : t("chrome.refresh")}
+      </button>
+    </div>
+  {:else if loading}
+    <div aria-busy="true">
+      <p class="sr-only" role="status">{t("mobile.loading")}</p>
+      <div class="mobile-skeletons" aria-hidden="true">
+        {#each [1, 2, 3] as slot (slot)}
+          <div class="mobile-skeleton"></div>
+        {/each}
+      </div>
+    </div>
+  {:else}
+    {#if bannerText}
+      <p class="mobile-error" role="alert">{bannerText}</p>
+    {/if}
   <section class="mobile-section">
     <h2>{t("overview.running")}</h2>
     {#if running.length === 0}
@@ -102,6 +137,7 @@
       </ul>
     {/if}
   </section>
+  {/if}
   <span class="sr-only">{now}</span>
 </div>
 
@@ -132,6 +168,23 @@
     margin: 0;
     color: var(--muted);
     font-size: var(--font-size-sm);
+  }
+  .mobile-error {
+    margin: 0;
+    color: var(--danger);
+    font-size: var(--font-size);
+  }
+  .mobile-skeletons {
+    display: grid;
+    gap: 0.55rem;
+  }
+  .mobile-skeleton {
+    min-height: 3.5rem;
+    border: 1px solid var(--line);
+    border-radius: var(--radius);
+    background: linear-gradient(90deg, rgba(255,255,255,0.03), rgba(255,255,255,0.08), rgba(255,255,255,0.03));
+    background-size: 200% 100%;
+    animation: shimmer 1.2s ease infinite;
   }
   .mobile-list {
     list-style: none;
@@ -167,5 +220,8 @@
   .mobile-card .btn {
     min-height: 36px;
     padding: 0 0.85rem;
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .mobile-skeleton { animation: none; }
   }
 </style>

@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 use crate::config::{
     canonical, config_path, display_path, normalize_path_str, paths_equal, Config,
 };
+use crate::error::{CoreError, CoreResult};
 use crate::git::find_git_root;
 use crate::group::RepoGroup;
 use crate::scan_cache::now_ms;
@@ -259,28 +260,39 @@ pub fn models_fingerprint(config: &Config) -> String {
     .unwrap_or_default()
 }
 
-pub fn load_models_cache(path: &Path, config: &Config) -> Option<ModelsInventory> {
-    let raw = fs::read(path).ok()?;
-    let mut inventory: ModelsInventory = serde_json::from_slice(&raw).ok()?;
+/// `Ok(None)` means no usable cache: the file is missing, or its scanner
+/// version no longer matches. `Err` means a present cache file could not
+/// be read or parsed — the caller must log and surface that.
+pub fn load_models_cache(path: &Path, config: &Config) -> CoreResult<Option<ModelsInventory>> {
+    let raw = match fs::read(path) {
+        Ok(raw) => raw,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(err) => return Err(CoreError::read(path, err)),
+    };
+    let mut inventory: ModelsInventory = serde_json::from_slice(crate::config::strip_bom(&raw))
+        .map_err(|err| CoreError::parse(path, err))?;
     if inventory.scanner_version != MODELS_SCANNER_VERSION {
-        return None;
+        return Ok(None);
     }
     let current = models_fingerprint(config);
     inventory.scan.stale = inventory.fingerprint.as_deref() != Some(current.as_str());
     inventory.scan.state = ModelsScanState::Cached;
     inventory.scan.error = None;
-    Some(inventory)
+    Ok(Some(inventory))
 }
 
-pub fn save_models_cache(path: &Path, inventory: &ModelsInventory) -> Result<(), String> {
+pub fn save_models_cache(path: &Path, inventory: &ModelsInventory) -> CoreResult<()> {
     if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).map_err(|err| format!("models cache dir: {err}"))?;
+        fs::create_dir_all(parent)
+            .map_err(|err| CoreError::message(format!("models cache dir: {err}")))?;
     }
-    let json =
-        serde_json::to_vec_pretty(inventory).map_err(|err| format!("models cache encode: {err}"))?;
+    let json = serde_json::to_vec_pretty(inventory)
+        .map_err(|err| CoreError::message(format!("models cache encode: {err}")))?;
     let tmp = path.with_extension("json.tmp");
-    fs::write(&tmp, json).map_err(|err| format!("models cache write: {err}"))?;
-    fs::rename(&tmp, path).map_err(|err| format!("models cache rename: {err}"))?;
+    fs::write(&tmp, json)
+        .map_err(|err| CoreError::message(format!("models cache write: {err}")))?;
+    fs::rename(&tmp, path)
+        .map_err(|err| CoreError::message(format!("models cache rename: {err}")))?;
     Ok(())
 }
 
@@ -1468,34 +1480,31 @@ fn path_dirs() -> Vec<PathBuf> {
         .unwrap_or_default()
 }
 
-fn http_get_json(path: &str) -> Result<serde_json::Value, String> {
+fn http_get_json(path: &str) -> CoreResult<serde_json::Value> {
     let body = http_get(path)?;
-    serde_json::from_str(&body).map_err(|err| format!("ollama json {path}: {err}"))
+    serde_json::from_str(&body)
+        .map_err(|err| CoreError::message(format!("ollama json {path}: {err}")))
 }
 
-fn http_get(path: &str) -> Result<String, String> {
+fn http_get(path: &str) -> CoreResult<String> {
     let addr = SocketAddr::from((OLLAMA_HOST, OLLAMA_PORT));
     let mut stream = TcpStream::connect_timeout(&addr, HTTP_TIMEOUT)
-        .map_err(|err| format!("connect 127.0.0.1:{OLLAMA_PORT}: {err}"))?;
-    stream
-        .set_read_timeout(Some(HTTP_TIMEOUT))
-        .map_err(|err| err.to_string())?;
-    stream
-        .set_write_timeout(Some(HTTP_TIMEOUT))
-        .map_err(|err| err.to_string())?;
+        .map_err(|err| CoreError::message(format!("connect 127.0.0.1:{OLLAMA_PORT}: {err}")))?;
+    stream.set_read_timeout(Some(HTTP_TIMEOUT))?;
+    stream.set_write_timeout(Some(HTTP_TIMEOUT))?;
     let request = format!(
         "GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{OLLAMA_PORT}\r\nUser-Agent: Orbitry\r\nAccept: application/json\r\nConnection: close\r\n\r\n"
     );
     stream
         .write_all(request.as_bytes())
-        .map_err(|err| format!("write {path}: {err}"))?;
+        .map_err(|err| CoreError::message(format!("write {path}: {err}")))?;
     let mut raw = Vec::new();
     stream
         .read_to_end(&mut raw)
-        .map_err(|err| format!("read {path}: {err}"))?;
+        .map_err(|err| CoreError::message(format!("read {path}: {err}")))?;
     let text = String::from_utf8_lossy(&raw);
     let (header, body) = text.split_once("\r\n\r\n").or_else(|| text.split_once("\n\n")).ok_or_else(|| {
-        format!("ollama {path}: malformed response")
+        CoreError::message(format!("ollama {path}: malformed response"))
     })?;
     let status = header
         .lines()
@@ -1505,7 +1514,7 @@ fn http_get(path: &str) -> Result<String, String> {
         .nth(1)
         .unwrap_or("");
     if status != "200" {
-        return Err(format!("ollama {path}: HTTP {status}"));
+        return Err(CoreError::message(format!("ollama {path}: HTTP {status}")));
     }
     Ok(body.trim_end_matches('\0').to_string())
 }
@@ -1623,19 +1632,25 @@ struct AttribFile {
 }
 
 fn load_models_index(path: &Path, config: &Config) -> ModelsIndex {
-    let Ok(raw) = fs::read(path) else {
-        return ModelsIndex {
-            scanner_version: MODELS_SCANNER_VERSION,
-            fingerprint: models_fingerprint(config),
-            ..ModelsIndex::default()
-        };
+    let fresh = || ModelsIndex {
+        scanner_version: MODELS_SCANNER_VERSION,
+        fingerprint: models_fingerprint(config),
+        ..ModelsIndex::default()
     };
-    let Ok(index) = serde_json::from_slice::<ModelsIndex>(&raw) else {
-        return ModelsIndex {
-            scanner_version: MODELS_SCANNER_VERSION,
-            fingerprint: models_fingerprint(config),
-            ..ModelsIndex::default()
-        };
+    let raw = match fs::read(path) {
+        Ok(raw) => raw,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return fresh(),
+        Err(err) => {
+            eprintln!("orbitry: models index: read {}: {err}", path.display());
+            return fresh();
+        }
+    };
+    let index: ModelsIndex = match serde_json::from_slice(crate::config::strip_bom(&raw)) {
+        Ok(index) => index,
+        Err(err) => {
+            eprintln!("orbitry: models index: parse {}: {err}", path.display());
+            return fresh();
+        }
     };
     let fingerprint = models_fingerprint(config);
     if index.scanner_version != MODELS_SCANNER_VERSION || index.fingerprint != fingerprint {
@@ -1648,14 +1663,18 @@ fn load_models_index(path: &Path, config: &Config) -> ModelsIndex {
     index
 }
 
-fn save_models_index(path: &Path, index: &ModelsIndex) -> Result<(), String> {
+fn save_models_index(path: &Path, index: &ModelsIndex) -> CoreResult<()> {
     if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).map_err(|err| format!("models index dir: {err}"))?;
+        fs::create_dir_all(parent)
+            .map_err(|err| CoreError::message(format!("models index dir: {err}")))?;
     }
-    let json = serde_json::to_vec_pretty(index).map_err(|err| format!("models index encode: {err}"))?;
+    let json = serde_json::to_vec_pretty(index)
+        .map_err(|err| CoreError::message(format!("models index encode: {err}")))?;
     let tmp = path.with_extension("json.tmp");
-    fs::write(&tmp, json).map_err(|err| format!("models index write: {err}"))?;
-    fs::rename(&tmp, path).map_err(|err| format!("models index rename: {err}"))?;
+    fs::write(&tmp, json)
+        .map_err(|err| CoreError::message(format!("models index write: {err}")))?;
+    fs::rename(&tmp, path)
+        .map_err(|err| CoreError::message(format!("models index rename: {err}")))?;
     Ok(())
 }
 

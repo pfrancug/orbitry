@@ -22,11 +22,12 @@ use orbitry_core::{
     scan_cache_path, scan_models_with_sink, scan_with_progress, set_autostart_enabled,
     static_compose_projects, validate_compose_service,
     AhkStatus, AppAutostartReport, AutostartApp, AutostartEntryResolution, AutostartStatus,
-    BridgeStatus, ComposeAction, ComposeProject, Config, ConfigBridgeMode, ListeningSnapshot,
+    BridgeStatus, ComposeAction, ComposeProject, Config, ConfigBridgeMode,
+    CoreError, CoreResult, ListeningSnapshot,
     MetricsHub, MetricsSnapshot, ModelsInventory, ModelsScanState, OpenInTargets, PortOverride,
     ProcessManager, Project,
     RepoGroup, Run, RunStatus, ScanAreaState, ScanProgress, SCANNER_VERSION, ScanCache,
-    ScanDiff, ScanState, ScanStatus, StartError, Subscription, Warning,
+    ScanDiff, ScanState, ScanStatus, StartError, Subscription, Warning, WarningSeverity,
 };
 use serde::{Deserialize, Serialize};
 use tokio::sync::broadcast;
@@ -76,6 +77,9 @@ struct AppState {
     startup_autostart: AtomicBool,
     app_autostart: StdMutex<AppAutostartReport>,
     autostart_warnings: StdMutex<Vec<Warning>>,
+    /// Present-but-corrupt local data files (config, caches, sessions, run
+    /// registry). Merged into the dashboard warnings on every live refresh.
+    data_warnings: StdMutex<Vec<Warning>>,
     models: Arc<StdMutex<ModelsInventory>>,
     models_scanning: AtomicBool,
     models_cache_path: PathBuf,
@@ -183,30 +187,65 @@ async fn serve(
     ready: UnboundedSender<Result<u16, String>>,
 ) -> Result<(), String> {
     let manager = ProcessManager::new();
-    let config = load_config(&config_path).unwrap_or_default();
+    // Missing config = defaults, silently (first run). Present-but-corrupt
+    // config: log it, keep the file untouched, and seed the dashboard
+    // warning below; in-memory defaults only run alongside that warning.
+    let mut startup_warnings: Vec<Warning> = Vec::new();
+    let config = match load_config(&config_path) {
+        Ok(config) => config,
+        Err(err) => {
+            eprintln!("orbitry: config: {err}");
+            startup_warnings.push(corrupt_warning(
+                "corrupt_config",
+                CORRUPT_CONFIG_MESSAGE,
+                &err,
+            ));
+            Config::default()
+        }
+    };
     manager
         .set_log_limit_mb(config.log_limit_mb)
         .await;
     manager.restore().await;
+    if let Some(err) = manager.restore_error().await {
+        startup_warnings.push(corrupt_warning(
+            "corrupt_runs",
+            "Run history could not be loaded; it was left unchanged.",
+            &err,
+        ));
+    }
     let metrics = MetricsHub::start(manager.pid_index().clone());
     manager
         .set_port_overrides(config.port_overrides.clone())
         .await;
     let cache_path = scan_cache_path();
     let models_cache_path = models_cache_path();
-    let inventory = if let Some(cache) = load_scan_cache(&cache_path, &config) {
-        Inventory {
+    let inventory = match load_scan_cache(&cache_path, &config) {
+        Ok(Some(cache)) => Inventory {
             groups: cache.groups,
             projects: Vec::new(),
             scan: ScanStatus::from_cache(cache.scanned_at),
-            warnings: Vec::new(),
-        }
-    } else {
-        Inventory {
+            warnings: startup_warnings.clone(),
+        },
+        Ok(None) => Inventory {
             groups: Vec::new(),
             projects: Vec::new(),
             scan: ScanStatus::empty_scanning(),
-            warnings: Vec::new(),
+            warnings: startup_warnings.clone(),
+        },
+        Err(err) => {
+            eprintln!("orbitry: scan cache: {err}");
+            startup_warnings.push(corrupt_warning(
+                "corrupt_scan_cache",
+                "Scan cache could not be loaded. A fresh scan will rebuild it.",
+                &err,
+            ));
+            Inventory {
+                groups: Vec::new(),
+                projects: Vec::new(),
+                scan: ScanStatus::empty_scanning(),
+                warnings: startup_warnings.clone(),
+            }
         }
     };
     // Bind loopback always; when LAN access is enabled, also bind each
@@ -255,6 +294,26 @@ async fn serve(
         .collect();
     allowed_ips.push(IpAddr::V6(std::net::Ipv6Addr::LOCALHOST));
     let auth = Arc::new(AuthState::new(&config_path));
+    let models_inventory = match load_models_cache(&models_cache_path, &config) {
+        Ok(Some(inventory)) => inventory,
+        Ok(None) => empty_models_inventory(),
+        Err(err) => {
+            eprintln!("orbitry: models cache: {err}");
+            startup_warnings.push(corrupt_warning(
+                "corrupt_models_cache",
+                "Models cache could not be loaded. A fresh scan will rebuild it.",
+                &err,
+            ));
+            empty_models_inventory()
+        }
+    };
+    if let Some(err) = auth.load_error() {
+        startup_warnings.push(corrupt_warning(
+            "corrupt_sessions",
+            "Saved sign-in sessions could not be loaded; you may need to sign in again.",
+            err,
+        ));
+    }
     let (scan_progress_tx, _) = broadcast::channel(64);
     let state = Arc::new(AppState {
         config_path,
@@ -272,7 +331,8 @@ async fn serve(
         startup_autostart: AtomicBool::new(true),
         app_autostart: StdMutex::new(AppAutostartReport::default()),
         autostart_warnings: StdMutex::new(Vec::new()),
-        models: Arc::new(StdMutex::new(load_models_cache(&models_cache_path, &config).unwrap_or_else(empty_models_inventory))),
+        data_warnings: StdMutex::new(startup_warnings),
+        models: Arc::new(StdMutex::new(models_inventory)),
         models_scanning: AtomicBool::new(false),
         models_cache_path,
         compose: Arc::new(StdMutex::new(Vec::new())),
@@ -456,7 +516,7 @@ async fn post_scan(
 async fn get_config(
     State(state): State<Arc<AppState>>,
 ) -> Result<Json<ConfigResponse>, (StatusCode, String)> {
-    let config = load_config(&state.config_path).map_err(internal)?;
+    let config = load_config_checked(&state).map_err(internal)?;
     Ok(Json(config_response(&state, config)))
 }
 
@@ -519,7 +579,7 @@ async fn put_config(
     State(state): State<Arc<AppState>>,
     Json(body): Json<ConfigBody>,
 ) -> Result<Json<ConfigResponse>, (StatusCode, String)> {
-    let existing = load_config(&state.config_path).map_err(internal)?;
+    let existing = load_config_checked(&state).map_err(internal)?;
     let wants_password_change = body.clear_lan_password == Some(true)
         || body
             .lan_password
@@ -666,7 +726,7 @@ async fn post_run(
         let inventory = state
             .inventory
             .lock()
-            .map_err(|_| internal("inventory lock".into()))?;
+            .map_err(|_| internal("inventory lock"))?;
         if inventory.scan.state != ScanState::Fresh {
             return Err((
                 StatusCode::CONFLICT,
@@ -724,7 +784,7 @@ async fn post_install(
         let inventory = state
             .inventory
             .lock()
-            .map_err(|_| internal("inventory lock".into()))?;
+            .map_err(|_| internal("inventory lock"))?;
         if inventory.scan.state != ScanState::Fresh {
             return Err((
                 StatusCode::CONFLICT,
@@ -780,7 +840,9 @@ async fn post_stop(
     };
     match state.manager.stop(&run_id).await {
         Ok(run) => Ok(Json(run)),
-        Err(err) if err == "run not found" => Err((StatusCode::NOT_FOUND, "run not found".into())),
+        Err(err) if err.to_string() == "run not found" => {
+            Err((StatusCode::NOT_FOUND, "run not found".into()))
+        }
         Err(err) => Err(internal(err)),
     }
 }
@@ -966,6 +1028,7 @@ async fn annotate_runs(state: &AppState, mut runs: Vec<Run>) -> (Vec<Run>, Vec<W
         .map(|inventory| inventory.groups.clone())
         .unwrap_or_default();
     let warnings = collect_warnings(&groups, &runs).await;
+    let warnings = merged_warnings(state, warnings);
     attach_run_warnings(&mut runs, &warnings);
     (runs, warnings)
 }
@@ -1032,7 +1095,7 @@ async fn post_open(
         ));
     }
     let mut allowed: Vec<PathBuf> = Vec::new();
-    if let Ok(config) = load_config(&state.config_path) {
+    if let Ok(config) = load_config_checked(&state) {
         for root in &config.roots {
             if let Ok(canonical_root) = std::fs::canonicalize(root) {
                 allowed.push(canonical_root);
@@ -1110,7 +1173,7 @@ fn start_scan(state: Arc<AppState>) {
         }
         if let Err(err) = result {
             if let Ok(mut inventory) = state.inventory.lock() {
-                inventory.scan.error = Some(err);
+                inventory.scan.error = Some(err.to_string());
                 inventory.scan.stale = !inventory.groups.is_empty();
                 inventory.scan.state = if inventory.groups.is_empty() {
                     ScanState::Scanning
@@ -1122,16 +1185,16 @@ fn start_scan(state: Arc<AppState>) {
     });
 }
 
-async fn run_scan(state: Arc<AppState>) -> Result<(), String> {
+async fn run_scan(state: Arc<AppState>) -> CoreResult<()> {
     let result = run_scan_inner(Arc::clone(&state)).await;
     if let Err(err) = &result {
-        emit_scan_progress_error(&state, err.clone());
+        emit_scan_progress_error(&state, err.to_string());
     }
     result
 }
 
-async fn run_scan_inner(state: Arc<AppState>) -> Result<(), String> {
-    let config = load_config(&state.config_path)?;
+async fn run_scan_inner(state: Arc<AppState>) -> CoreResult<()> {
+    let config = load_config_checked(&state)?;
     state
         .manager
         .set_port_overrides(config.port_overrides.clone())
@@ -1150,7 +1213,7 @@ async fn run_scan_inner(state: Arc<AppState>) -> Result<(), String> {
         (projects, groups)
     })
     .await
-    .map_err(|err| format!("scan task: {err}"))?;
+    .map_err(|err| CoreError::message(format!("scan task: {err}")))?;
 
     let scanned_at = now_ms();
     let cache = ScanCache {
@@ -1161,6 +1224,8 @@ async fn run_scan_inner(state: Arc<AppState>) -> Result<(), String> {
         bridge: export_cache(),
     };
     save_scan_cache(&cache_path, &cache)?;
+    // The fresh scan just replaced any corrupt cache that was on disk.
+    clear_data_warning(&state, "corrupt_scan_cache");
 
     let final_progress = latest_scan_progress(&state);
     if let Ok(mut inventory) = state.inventory.lock() {
@@ -1190,7 +1255,7 @@ async fn snapshot_response(state: &AppState) -> ProjectsResponse {
         Ok(inventory) => ProjectsResponse {
             groups: inventory.groups.clone(),
             projects: inventory.projects.clone(),
-            warnings: inventory.warnings.clone(),
+            warnings: merged_warnings(state, inventory.warnings.clone()),
             scan: inventory.scan.clone(),
             app_autostart,
             compose: compose_snapshot(state),
@@ -1198,7 +1263,7 @@ async fn snapshot_response(state: &AppState) -> ProjectsResponse {
         Err(_) => ProjectsResponse {
             groups: Vec::new(),
             projects: Vec::new(),
-            warnings: Vec::new(),
+            warnings: merged_warnings(state, Vec::new()),
             scan: ScanStatus::empty_scanning(),
             app_autostart,
             compose: compose_snapshot(state),
@@ -1208,11 +1273,14 @@ async fn snapshot_response(state: &AppState) -> ProjectsResponse {
 
 async fn cached_runs_response(state: &AppState) -> Json<RunsResponse> {
     let mut runs = state.manager.list_cached().await;
-    let warnings = state
-        .inventory
-        .lock()
-        .map(|inventory| inventory.warnings.clone())
-        .unwrap_or_default();
+    let warnings = merged_warnings(
+        state,
+        state
+            .inventory
+            .lock()
+            .map(|inventory| inventory.warnings.clone())
+            .unwrap_or_default(),
+    );
     attach_run_warnings(&mut runs, &warnings);
     Json(RunsResponse {
         runs,
@@ -1262,15 +1330,12 @@ async fn refresh_live_state(state: &AppState) {
     let mut warnings = collect_warnings(&groups, &runs).await;
     if let Ok(extra) = state.autostart_warnings.lock() {
         for warning in extra.iter() {
-            let already = warnings.iter().any(|existing| {
-                existing.code == warning.code
-                    && existing.port == warning.port
-                    && existing.part_id == warning.part_id
-                    && existing.message == warning.message
-            });
-            if !already {
-                warnings.push(warning.clone());
-            }
+            push_unique_warning(&mut warnings, warning);
+        }
+    }
+    if let Ok(extra) = state.data_warnings.lock() {
+        for warning in extra.iter() {
+            push_unique_warning(&mut warnings, warning);
         }
     }
     if let Ok(mut inventory) = state.inventory.lock() {
@@ -1292,7 +1357,7 @@ fn prune_autostart_after_scan(state: &AppState) {
         Ok(inventory) => inventory.groups.clone(),
         Err(_) => return,
     };
-    let Ok(mut config) = load_config(&state.config_path) else {
+    let Ok(mut config) = load_config_checked(state) else {
         return;
     };
     if prune_autostart_apps(&mut config, &groups) {
@@ -1371,12 +1436,9 @@ async fn maybe_run_app_autostart(state: &AppState) {
         );
         return;
     }
-    let mut config = match load_config(&state.config_path) {
+    let mut config = match load_config_checked(state) {
         Ok(config) => config,
-        Err(err) => {
-            eprintln!("orbitry: autostart: {err}");
-            return;
-        }
+        Err(_) => return,
     };
     let (fresh, groups) = match state.inventory.lock() {
         Ok(inventory) => (
@@ -1491,7 +1553,7 @@ async fn post_auth_login(
 ) -> Result<Response, (StatusCode, String)> {
     let ip = addr.ip().to_string();
     state.auth.begin_login_attempt(&ip).map_err(|err| (StatusCode::TOO_MANY_REQUESTS, err))?;
-    let config = load_config(&state.config_path).map_err(internal)?;
+    let config = load_config_checked(&state).map_err(internal)?;
     if !config.lan_password_set() {
         return Err((
             StatusCode::BAD_REQUEST,
@@ -1530,9 +1592,10 @@ fn spawn_update_checker(state: Arc<AppState>) {
     tokio::spawn(async move {
         tokio::time::sleep(std::time::Duration::from_secs(45)).await;
         loop {
-            let auto = load_config(&state.config_path)
-                .map(|config| config.auto_check_updates)
-                .unwrap_or(true);
+            let auto = match load_config_checked(&state) {
+                Ok(config) => config.auto_check_updates,
+                Err(_) => true,
+            };
             if auto {
                 if let Err(err) = state.update.check().await {
                     eprintln!("orbitry: update check: {err}");
@@ -1548,9 +1611,10 @@ fn version_payload(state: &AppState, auto_check: bool) -> VersionInfo {
 }
 
 async fn auto_check_flag(state: &AppState) -> bool {
-    load_config(&state.config_path)
-        .map(|config| config.auto_check_updates)
-        .unwrap_or(true)
+    match load_config_checked(state) {
+        Ok(config) => config.auto_check_updates,
+        Err(_) => true,
+    }
 }
 
 async fn get_version(
@@ -1607,7 +1671,9 @@ fn start_models_scan(state: Arc<AppState>) {
         inventory.scan.stale = inventory.scan.scanned_at.is_some();
     }
     tokio::spawn(async move {
-        let config = load_config(&state.config_path).unwrap_or_default();
+        // On corrupt config the checked load already recorded the warning;
+        // the scan runs on defaults in memory, never silently.
+        let config = load_config_checked(&state).unwrap_or_default();
         let groups = state
             .inventory
             .lock()
@@ -1627,14 +1693,22 @@ fn start_models_scan(state: Arc<AppState>) {
                     slot.scan.stale = previous_scanned.is_some();
                 }
             });
-            if let Err(err) = save_models_cache(&cache_path, &inventory) {
-                eprintln!("orbitry: models cache: {err}");
-            }
-            inventory
+            let saved = match save_models_cache(&cache_path, &inventory) {
+                Ok(()) => true,
+                Err(err) => {
+                    eprintln!("orbitry: models cache: {err}");
+                    false
+                }
+            };
+            (inventory, saved)
         })
         .await;
         match result {
-            Ok(inventory) => {
+            Ok((inventory, saved)) => {
+                if saved {
+                    // The fresh models scan just replaced any corrupt cache.
+                    clear_data_warning(&state, "corrupt_models_cache");
+                }
                 if let Ok(mut slot) = state.models.lock() {
                     *slot = inventory;
                 }
@@ -1743,8 +1817,101 @@ async fn post_update(
     }))
 }
 
-fn internal(err: String) -> (StatusCode, String) {
-    (StatusCode::INTERNAL_SERVER_ERROR, err)
+fn internal<E: std::fmt::Display>(err: E) -> (StatusCode, String) {
+    (StatusCode::INTERNAL_SERVER_ERROR, err.to_string())
+}
+
+const CORRUPT_CONFIG_MESSAGE: &str = "Config file could not be loaded. Orbitry is using \
+    default settings in memory; your file was left unchanged.";
+
+/// Build the dashboard warning for a present-but-unreadable data file. The
+/// typed error's text (same strings the old `String` errors carried) rides
+/// in the hint so the panel shows the exact read/parse failure.
+fn corrupt_warning(code: &str, message: &str, err: &CoreError) -> Warning {
+    Warning {
+        code: code.to_string(),
+        severity: WarningSeverity::Error,
+        message: message.to_string(),
+        hint: Some(err.to_string()),
+        port: None,
+        run_id: None,
+        part_id: None,
+        part_name: None,
+        project: None,
+    }
+}
+
+/// Insert a data warning once (by code + message + hint) and log it the
+/// first time. Repeated loads of a still-corrupt file stay quiet.
+fn record_data_warning(state: &AppState, warning: Warning) {
+    if let Ok(mut slot) = state.data_warnings.lock() {
+        let duplicate = slot.iter().any(|existing| {
+            existing.code == warning.code
+                && existing.message == warning.message
+                && existing.hint == warning.hint
+        });
+        if duplicate {
+            return;
+        }
+        eprintln!(
+            "orbitry: {}: {} ({})",
+            warning.code,
+            warning.message,
+            warning.hint.as_deref().unwrap_or("")
+        );
+        slot.push(warning);
+    }
+}
+
+fn clear_data_warning(state: &AppState, code: &str) {
+    if let Ok(mut slot) = state.data_warnings.lock() {
+        slot.retain(|warning| warning.code != code);
+    }
+}
+
+/// Load config for a request/background path: a missing file is the `Ok`
+/// default (silent, as before); a present-but-corrupt file records the
+/// dashboard warning (once) and still errors, so callers surface the
+/// failure instead of silently running on defaults. A later successful
+/// load clears the warning.
+fn load_config_checked(state: &AppState) -> CoreResult<Config> {
+    match load_config(&state.config_path) {
+        Ok(config) => {
+            clear_data_warning(state, "corrupt_config");
+            Ok(config)
+        }
+        Err(err) => {
+            record_data_warning(
+                state,
+                corrupt_warning("corrupt_config", CORRUPT_CONFIG_MESSAGE, &err),
+            );
+            Err(err)
+        }
+    }
+}
+
+/// `base` warnings plus any recorded data-file warnings not already there.
+/// Used by the response builders so a corrupt-file warning is visible even
+/// before the next live refresh merges it into the inventory.
+fn merged_warnings(state: &AppState, mut base: Vec<Warning>) -> Vec<Warning> {
+    if let Ok(extra) = state.data_warnings.lock() {
+        for warning in extra.iter() {
+            push_unique_warning(&mut base, warning);
+        }
+    }
+    base
+}
+
+fn push_unique_warning(warnings: &mut Vec<Warning>, warning: &Warning) {
+    let already = warnings.iter().any(|existing| {
+        existing.code == warning.code
+            && existing.port == warning.port
+            && existing.part_id == warning.part_id
+            && existing.message == warning.message
+    });
+    if !already {
+        warnings.push(warning.clone());
+    }
 }
 
 fn compose_snapshot(state: &AppState) -> Vec<ComposeProject> {
@@ -1787,7 +1954,8 @@ async fn post_docker(
     Json(body): Json<DockerBody>,
 ) -> Result<Json<Vec<ComposeProject>>, (StatusCode, String)> {
     if let Some(service) = body.service.as_deref() {
-        validate_compose_service(service).map_err(|err| (StatusCode::BAD_REQUEST, err))?;
+        validate_compose_service(service)
+            .map_err(|err| (StatusCode::BAD_REQUEST, err.to_string()))?;
     }
     let project = compose_snapshot(&state)
         .into_iter()
@@ -1805,7 +1973,8 @@ async fn get_docker_logs(
     axum::extract::Query(query): axum::extract::Query<DockerLogQuery>,
 ) -> Result<Json<DockerLogs>, (StatusCode, String)> {
     if let Some(service) = query.service.as_deref() {
-        validate_compose_service(service).map_err(|err| (StatusCode::BAD_REQUEST, err))?;
+        validate_compose_service(service)
+            .map_err(|err| (StatusCode::BAD_REQUEST, err.to_string()))?;
     }
     let project = compose_snapshot(&state)
         .into_iter()
@@ -1843,7 +2012,10 @@ fn project_is_ignored(config: &Config, groups: &[RepoGroup], part_id: &str) -> b
 }
 
 async fn maybe_send_notifications(state: &AppState) {
-    let config = load_config(&state.config_path).unwrap_or_default();
+    let config = match load_config_checked(state) {
+        Ok(config) => config,
+        Err(_) => return,
+    };
     if !config.desktop_notifications {
         return;
     }

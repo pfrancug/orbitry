@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use serde::Serialize;
 
 use crate::config::{display_path, paths_equal};
+use crate::error::{CoreError, CoreResult};
 
 #[cfg(windows)]
 const RUN_VALUE: &str = "Orbitry";
@@ -46,7 +47,7 @@ pub fn autostart_status() -> AutostartStatus {
     }
 }
 
-pub fn set_autostart_enabled(enabled: bool) -> Result<AutostartStatus, String> {
+pub fn set_autostart_enabled(enabled: bool) -> CoreResult<AutostartStatus> {
     if enabled {
         install_autostart()?;
     } else {
@@ -57,7 +58,7 @@ pub fn set_autostart_enabled(enabled: bool) -> Result<AutostartStatus, String> {
 
 /// If autostart is on and the registered command no longer points at this exe
 /// (or is missing `--autostart`), rewrite it. No-op when autostart is off.
-pub fn refresh_autostart_path() -> Result<AutostartStatus, String> {
+pub fn refresh_autostart_path() -> CoreResult<AutostartStatus> {
     let status = autostart_status();
     if status.enabled && status.stale {
         install_autostart()?;
@@ -65,13 +66,13 @@ pub fn refresh_autostart_path() -> Result<AutostartStatus, String> {
     Ok(autostart_status())
 }
 
-fn current_exe() -> Result<PathBuf, String> {
-    let exe = std::env::current_exe().map_err(|err| format!("current exe: {err}"))?;
+fn current_exe() -> CoreResult<PathBuf> {
+    let exe = std::env::current_exe().map_err(|err| CoreError::message(format!("current exe: {err}")))?;
     Ok(PathBuf::from(display_path(&exe)))
 }
 
 #[cfg(windows)]
-fn desired_command() -> Result<String, String> {
+fn desired_command() -> CoreResult<String> {
     Ok(command_for(&current_exe()?))
 }
 
@@ -127,7 +128,7 @@ fn exe_from_command(command: &str) -> Option<PathBuf> {
     }
 }
 
-fn registered_command() -> Result<Option<String>, String> {
+fn registered_command() -> CoreResult<Option<String>> {
     #[cfg(windows)]
     {
         windows_run::get(RUN_VALUE)
@@ -146,7 +147,7 @@ fn registered_command() -> Result<Option<String>, String> {
     }
 }
 
-fn install_autostart() -> Result<(), String> {
+fn install_autostart() -> CoreResult<()> {
     #[cfg(windows)]
     {
         windows_run::set(RUN_VALUE, &desired_command()?)
@@ -161,11 +162,11 @@ fn install_autostart() -> Result<(), String> {
     }
     #[cfg(not(any(windows, unix)))]
     {
-        Err("autostart is not supported on this system".into())
+        Err(CoreError::message("autostart is not supported on this system"))
     }
 }
 
-fn remove_autostart() -> Result<(), String> {
+fn remove_autostart() -> CoreResult<()> {
     #[cfg(windows)]
     {
         windows_run::delete(RUN_VALUE)
@@ -187,6 +188,8 @@ fn remove_autostart() -> Result<(), String> {
 #[cfg(windows)]
 mod windows_run {
     use std::ptr;
+
+    use crate::error::{CoreError, CoreResult};
 
     use windows_sys::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_SUCCESS};
     use windows_sys::Win32::System::Registry::{
@@ -210,7 +213,7 @@ mod windows_run {
         }
     }
 
-    fn open(write: bool) -> Result<Key, String> {
+    fn open(write: bool) -> CoreResult<Key> {
         let subkey = wide(SUBKEY);
         let access = if write {
             KEY_READ | KEY_SET_VALUE
@@ -221,12 +224,12 @@ mod windows_run {
         let status =
             unsafe { RegOpenKeyExW(HKEY_CURRENT_USER, subkey.as_ptr(), 0, access, &mut hkey) };
         if status != ERROR_SUCCESS {
-            return Err(format!("open Run key: {status}"));
+            return Err(CoreError::message(format!("open Run key: {status}")));
         }
         Ok(Key(hkey))
     }
 
-    pub fn get(name: &str) -> Result<Option<String>, String> {
+    pub fn get(name: &str) -> CoreResult<Option<String>> {
         let key = open(false)?;
         let name = wide(name);
         let mut ty = 0u32;
@@ -245,7 +248,7 @@ mod windows_run {
             return Ok(None);
         }
         if status != ERROR_SUCCESS {
-            return Err(format!("read Run value: {status}"));
+            return Err(CoreError::message(format!("read Run value: {status}")));
         }
         if size == 0 {
             return Ok(None);
@@ -263,10 +266,10 @@ mod windows_run {
             )
         };
         if status != ERROR_SUCCESS {
-            return Err(format!("read Run value: {status}"));
+            return Err(CoreError::message(format!("read Run value: {status}")));
         }
         if ty != REG_SZ && ty != REG_EXPAND_SZ {
-            return Err(format!("unexpected Run value type {ty}"));
+            return Err(CoreError::message(format!("unexpected Run value type {ty}")));
         }
         let units = (size as usize) / 2;
         let chars = unsafe { std::slice::from_raw_parts(buf.as_ptr().cast::<u16>(), units) };
@@ -279,7 +282,7 @@ mod windows_run {
         }
     }
 
-    pub fn set(name: &str, value: &str) -> Result<(), String> {
+    pub fn set(name: &str, value: &str) -> CoreResult<()> {
         let key = open(true)?;
         let name = wide(name);
         let data = wide(value);
@@ -295,26 +298,26 @@ mod windows_run {
             )
         };
         if status != ERROR_SUCCESS {
-            return Err(format!("write Run value: {status}"));
+            return Err(CoreError::message(format!("write Run value: {status}")));
         }
         Ok(())
     }
 
-    pub fn delete(name: &str) -> Result<(), String> {
+    pub fn delete(name: &str) -> CoreResult<()> {
         let key = open(true)?;
         let name = wide(name);
         let status = unsafe { RegDeleteValueW(key.0, name.as_ptr()) };
         if status == ERROR_SUCCESS || status == ERROR_FILE_NOT_FOUND {
             Ok(())
         } else {
-            Err(format!("delete Run value: {status}"))
+            Err(CoreError::message(format!("delete Run value: {status}")))
         }
     }
 }
 
 #[cfg(target_os = "macos")]
-fn macos_plist_path() -> Result<PathBuf, String> {
-    let home = dirs::home_dir().ok_or_else(|| "home directory not found".to_string())?;
+fn macos_plist_path() -> CoreResult<PathBuf> {
+    let home = dirs::home_dir().ok_or_else(|| CoreError::message("home directory not found"))?;
     Ok(home
         .join("Library")
         .join("LaunchAgents")
@@ -322,12 +325,12 @@ fn macos_plist_path() -> Result<PathBuf, String> {
 }
 
 #[cfg(target_os = "macos")]
-fn macos_command() -> Result<Option<String>, String> {
+fn macos_command() -> CoreResult<Option<String>> {
     let path = macos_plist_path()?;
     if !path.exists() {
         return Ok(None);
     }
-    let data = fs::read_to_string(&path).map_err(|err| format!("read {}: {err}", path.display()))?;
+    let data = fs::read_to_string(&path).map_err(|err| CoreError::read(&path, err))?;
     if plist_disabled(&data) {
         return Ok(None);
     }
@@ -357,11 +360,11 @@ fn plist_program(data: &str) -> Option<String> {
 }
 
 #[cfg(target_os = "macos")]
-fn macos_install() -> Result<(), String> {
+fn macos_install() -> CoreResult<()> {
     let exe = current_exe()?;
     let path = macos_plist_path()?;
     if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).map_err(|err| format!("create {}: {err}", parent.display()))?;
+        fs::create_dir_all(parent).map_err(|err| CoreError::io("create", parent.to_path_buf(), err))?;
     }
     let exe_xml = xml_escape(&display_path(&exe));
     let plist = format!(
@@ -384,34 +387,34 @@ fn macos_install() -> Result<(), String> {
 </plist>
 "#
     );
-    fs::write(&path, plist).map_err(|err| format!("write {}: {err}", path.display()))
+    fs::write(&path, plist).map_err(|err| CoreError::io("write", path.to_path_buf(), err))
 }
 
 #[cfg(target_os = "macos")]
-fn macos_remove() -> Result<(), String> {
+fn macos_remove() -> CoreResult<()> {
     let path = macos_plist_path()?;
     match fs::remove_file(&path) {
         Ok(()) => Ok(()),
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(err) => Err(format!("delete {}: {err}", path.display())),
+        Err(err) => Err(CoreError::io("delete", path.clone(), err)),
     }
 }
 
 #[cfg(all(unix, not(target_os = "macos")))]
-fn linux_desktop_path() -> Result<PathBuf, String> {
+fn linux_desktop_path() -> CoreResult<PathBuf> {
     let dir = dirs::config_dir()
         .or_else(|| dirs::home_dir().map(|home| home.join(".config")))
-        .ok_or_else(|| "config directory not found".to_string())?;
+        .ok_or_else(|| CoreError::message("config directory not found"))?;
     Ok(dir.join("autostart").join(LINUX_DESKTOP))
 }
 
 #[cfg(all(unix, not(target_os = "macos")))]
-fn linux_command() -> Result<Option<String>, String> {
+fn linux_command() -> CoreResult<Option<String>> {
     let path = linux_desktop_path()?;
     if !path.exists() {
         return Ok(None);
     }
-    let data = fs::read_to_string(&path).map_err(|err| format!("read {}: {err}", path.display()))?;
+    let data = fs::read_to_string(&path).map_err(|err| CoreError::read(&path, err))?;
     if desktop_hidden(&data) {
         return Ok(None);
     }
@@ -437,11 +440,11 @@ fn desktop_exec(data: &str) -> Option<String> {
 }
 
 #[cfg(all(unix, not(target_os = "macos")))]
-fn linux_install() -> Result<(), String> {
+fn linux_install() -> CoreResult<()> {
     let exe = current_exe()?;
     let path = linux_desktop_path()?;
     if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).map_err(|err| format!("create {}: {err}", parent.display()))?;
+        fs::create_dir_all(parent).map_err(|err| CoreError::io("create", parent.to_path_buf(), err))?;
     }
     let exec = command_for(&exe);
     let desktop = format!(
@@ -455,16 +458,16 @@ fn linux_install() -> Result<(), String> {
          Categories=Development;Utility;\n\
          X-GNOME-Autostart-enabled=true\n"
     );
-    fs::write(&path, desktop).map_err(|err| format!("write {}: {err}", path.display()))
+    fs::write(&path, desktop).map_err(|err| CoreError::io("write", path.to_path_buf(), err))
 }
 
 #[cfg(all(unix, not(target_os = "macos")))]
-fn linux_remove() -> Result<(), String> {
+fn linux_remove() -> CoreResult<()> {
     let path = linux_desktop_path()?;
     match fs::remove_file(&path) {
         Ok(()) => Ok(()),
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(err) => Err(format!("delete {}: {err}", path.display())),
+        Err(err) => Err(CoreError::io("delete", path.clone(), err)),
     }
 }
 

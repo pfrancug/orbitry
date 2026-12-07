@@ -1,0 +1,114 @@
+//! Typed core errors. `String` errors live only at the outer edge (the
+//! server/API boundary); core internals propagate [`CoreError`] with `?`
+//! and the server converts with `to_string()` via `Display`, which
+//! reproduces the exact messages the old `String` errors carried.
+
+use std::fmt;
+use std::io;
+use std::path::PathBuf;
+
+pub type CoreResult<T> = Result<T, CoreError>;
+
+#[derive(Debug)]
+pub enum CoreError {
+    /// Filesystem failure with its operation and path, e.g. operation
+    /// `"read"` renders as `read <path>: <source>`.
+    Io {
+        operation: &'static str,
+        path: PathBuf,
+        source: io::Error,
+    },
+    /// JSON parse failure in the file at `path` (`parse <path>: <source>`).
+    /// The serde message (including line/column) is stored verbatim because
+    /// `serde_json::Error` is not `Clone` and cached errors must be cloneable.
+    Parse { path: PathBuf, message: String },
+    /// JSON encode/decode failure without a file context.
+    Json(String),
+    /// Domain failure whose message is already a complete, user-facing
+    /// sentence (validation, spawn exit detail, ...). Display is verbatim.
+    Message(String),
+}
+
+impl CoreError {
+    pub fn message(value: impl Into<String>) -> Self {
+        Self::Message(value.into())
+    }
+
+    pub fn io(operation: &'static str, path: PathBuf, source: io::Error) -> Self {
+        Self::Io {
+            operation,
+            path,
+            source,
+        }
+    }
+
+    pub fn read(path: &std::path::Path, source: io::Error) -> Self {
+        Self::io("read", path.to_path_buf(), source)
+    }
+
+    pub fn parse(path: &std::path::Path, source: serde_json::Error) -> Self {
+        Self::Parse {
+            path: path.to_path_buf(),
+            message: source.to_string(),
+        }
+    }
+}
+
+impl Clone for CoreError {
+    fn clone(&self) -> Self {
+        match self {
+            Self::Io {
+                operation,
+                path,
+                source,
+            } => Self::Io {
+                operation,
+                path: path.clone(),
+                source: io::Error::new(source.kind(), source.to_string()),
+            },
+            Self::Parse { path, message } => Self::Parse {
+                path: path.clone(),
+                message: message.clone(),
+            },
+            Self::Json(message) => Self::Json(message.clone()),
+            Self::Message(message) => Self::Message(message.clone()),
+        }
+    }
+}
+
+impl fmt::Display for CoreError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Io {
+                operation,
+                path,
+                source,
+            } => write!(f, "{operation} {}: {source}", path.display()),
+            Self::Parse { path, message } => write!(f, "parse {}: {message}", path.display()),
+            Self::Json(message) => write!(f, "{message}"),
+            Self::Message(message) => write!(f, "{message}"),
+        }
+    }
+}
+
+impl std::error::Error for CoreError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Io { source, .. } => Some(source),
+            Self::Parse { .. } | Self::Json(_) => None,
+            Self::Message(_) => None,
+        }
+    }
+}
+
+impl From<io::Error> for CoreError {
+    fn from(err: io::Error) -> Self {
+        Self::Message(err.to_string())
+    }
+}
+
+impl From<serde_json::Error> for CoreError {
+    fn from(err: serde_json::Error) -> Self {
+        Self::Json(err.to_string())
+    }
+}

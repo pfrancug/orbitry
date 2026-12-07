@@ -21,6 +21,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::config::{canonical, config_path, display_path, Config, ConfigBridgeMode};
+use crate::error::{CoreError, CoreResult};
 use crate::ports::{merge_ports, PortInfo, PortSource};
 use crate::scripts::DetectedScript;
 use crate::ScriptKind;
@@ -215,32 +216,35 @@ fn unverified_plugin_error() -> Option<String> {
     None
 }
 
-pub fn ensure_plugin() -> Result<PathBuf, String> {
+pub fn ensure_plugin() -> CoreResult<PathBuf> {
     if !embedded_verified() {
         eprintln!("orbitry: config-bridge: {HASH_MISMATCH_ERROR}");
-        return Err(HASH_MISMATCH_ERROR.to_string());
+        return Err(CoreError::message(HASH_MISMATCH_ERROR));
     }
     let dir = plugin_dir();
-    fs::create_dir_all(&dir).map_err(|err| format!("could not create {}: {err}", dir.display()))?;
+    fs::create_dir_all(&dir)
+        .map_err(|err| CoreError::io("could not create", dir.clone(), err))?;
     let script = dir.join("index.mjs");
     let pkg = dir.join("package.json");
     write_if_changed(&script, PLUGIN_JS)?;
-    let _ = write_if_changed(&pkg, PLUGIN_PKG);
+    if let Err(err) = write_if_changed(&pkg, PLUGIN_PKG) {
+        eprintln!("orbitry: config-bridge: {err}");
+    }
     if !file_verified(&script) {
         let err = "config-bridge plugin failed SHA-256 verification after write; \
                    refusing to run unverified code";
         eprintln!("orbitry: config-bridge: {err}");
-        return Err(err.to_string());
+        return Err(CoreError::message(err));
     }
     Ok(script)
 }
 
-fn write_if_changed(path: &Path, contents: &str) -> Result<(), String> {
+fn write_if_changed(path: &Path, contents: &str) -> CoreResult<()> {
     let existing = fs::read_to_string(path).ok();
     if existing.as_deref() == Some(contents) {
         return Ok(());
     }
-    fs::write(path, contents).map_err(|err| format!("write {}: {err}", path.display()))
+    fs::write(path, contents).map_err(|err| CoreError::io("write", path.to_path_buf(), err))
 }
 
 /// Canonical plugin locations only: the materialized copy under the config
@@ -720,10 +724,29 @@ pub fn export_cache() -> BTreeMap<String, BridgeCacheEntry> {
 
 fn load_cache() -> BTreeMap<String, BridgeCacheEntry> {
     let path = cache_path();
-    let Ok(data) = fs::read(&path) else {
-        return BTreeMap::new();
+    let data = match fs::read(&path) {
+        Ok(data) => data,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            return BTreeMap::new();
+        }
+        Err(err) => {
+            eprintln!(
+                "orbitry: config-bridge: cache read {}: {err}",
+                path.display()
+            );
+            return BTreeMap::new();
+        }
     };
-    serde_json::from_slice(&data).unwrap_or_default()
+    match serde_json::from_slice(&data) {
+        Ok(entries) => entries,
+        Err(err) => {
+            eprintln!(
+                "orbitry: config-bridge: cache parse {}: {err}",
+                path.display()
+            );
+            BTreeMap::new()
+        }
+    }
 }
 
 fn cache_key(dir: &Path) -> String {
@@ -828,18 +851,17 @@ fn should_skip(path: &Path) -> bool {
         .is_some_and(|name| SKIP.iter().any(|skip| name.eq_ignore_ascii_case(skip)))
 }
 
-fn invoke_plugin(node: &Path, plugin: &Path, cwd: &Path) -> Result<BridgeResult, String> {
+fn invoke_plugin(node: &Path, plugin: &Path, cwd: &Path) -> CoreResult<BridgeResult> {
     // Resolve both executables to absolute canonical paths before spawning;
     // the plugin receives the project dir as an argument, and the child
     // environment is cleared to the allowlist (see `bridge_command`).
-    let node = absolute_existing(node).ok_or_else(|| "node executable not found".to_string())?;
+    let node = absolute_existing(node).ok_or_else(|| CoreError::message("node executable not found"))?;
     let plugin = absolute_existing(plugin)
-        .ok_or_else(|| "config-bridge plugin not found".to_string())?;
+        .ok_or_else(|| CoreError::message("config-bridge plugin not found"))?;
     if !file_verified(&plugin) {
-        return Err(
-            "config-bridge plugin failed SHA-256 verification; refusing to run unverified code"
-                .to_string(),
-        );
+        return Err(CoreError::message(
+            "config-bridge plugin failed SHA-256 verification; refusing to run unverified code",
+        ));
     }
     let mut command = bridge_command(&node);
     command
@@ -854,7 +876,7 @@ fn invoke_plugin(node: &Path, plugin: &Path, cwd: &Path) -> Result<BridgeResult,
         .env("ORBITRY_CONFIG_BRIDGE", "1");
     let mut child = command
         .spawn()
-        .map_err(|err| format!("spawn node: {err}"))?;
+        .map_err(|err| CoreError::message(format!("spawn node: {err}")))?;
     let stdout = child.stdout.take();
     let reader = thread::spawn(move || {
         use std::io::Read;
@@ -869,7 +891,7 @@ fn invoke_plugin(node: &Path, plugin: &Path, cwd: &Path) -> Result<BridgeResult,
     let status = loop {
         if let Some(status) = child
             .try_wait()
-            .map_err(|err| format!("wait node: {err}"))?
+            .map_err(|err| CoreError::message(format!("wait node: {err}")))?
         {
             break status;
         }
@@ -878,7 +900,7 @@ fn invoke_plugin(node: &Path, plugin: &Path, cwd: &Path) -> Result<BridgeResult,
             let _ = child.kill();
             let _ = child.wait();
             kill_tree(pid);
-            return Err("timed out".into());
+            return Err(CoreError::message("timed out"));
         }
         thread::sleep(Duration::from_millis(20));
     };
@@ -889,13 +911,14 @@ fn invoke_plugin(node: &Path, plugin: &Path, cwd: &Path) -> Result<BridgeResult,
         .find(|line| line.trim().starts_with('{'))
         .unwrap_or(output.trim());
     if line.is_empty() {
-        return Err(if status.success() {
-            "empty plugin output".into()
+        return Err(CoreError::message(if status.success() {
+            "empty plugin output".to_string()
         } else {
             format!("plugin exited with status {status}")
-        });
+        }));
     }
-    serde_json::from_str(line).map_err(|err| format!("plugin json: {err}"))
+    serde_json::from_str(line)
+        .map_err(|err| CoreError::message(format!("plugin json: {err}")))
 }
 
 fn kill_tree(pid: u32) {

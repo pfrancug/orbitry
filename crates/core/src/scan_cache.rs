@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::config::{config_path, normalize_path_str, paths_equal, Config};
 use crate::databases::DatabaseInfo;
+use crate::error::{CoreError, CoreResult};
 use crate::group::{ProjectPart, RepoGroup};
 use crate::ports::{PortInfo, PortSource};
 
@@ -194,35 +195,46 @@ pub enum ScanChangeKind {
     Script,
 }
 
-pub fn load_scan_cache(path: &Path, config: &Config) -> Option<ScanCache> {
-    if !path.exists() {
-        return None;
-    }
-    let data = fs::read(path).ok()?;
+/// `Ok(None)` means no usable cache: the file is missing, or its scanner
+/// version / fingerprint no longer matches (a designed discard). `Err`
+/// means a present cache file could not be read or parsed — callers must
+/// log and surface that instead of treating it as a missing cache.
+pub fn load_scan_cache(path: &Path, config: &Config) -> CoreResult<Option<ScanCache>> {
+    let data = match fs::read(path) {
+        Ok(data) => data,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(err) => return Err(CoreError::read(path, err)),
+    };
     let data = crate::config::strip_bom(&data);
-    let cache: ScanCache = serde_json::from_slice(data).ok()?;
+    let cache: ScanCache =
+        serde_json::from_slice(data).map_err(|err| CoreError::parse(path, err))?;
     if cache.scanner_version != SCANNER_VERSION {
-        return None;
+        return Ok(None);
     }
     if !fingerprints_compatible(&cache.fingerprint, &config_fingerprint(config)) {
-        return None;
+        return Ok(None);
     }
-    Some(cache)
+    Ok(Some(cache))
 }
 
-pub fn save_scan_cache(path: &Path, cache: &ScanCache) -> Result<(), String> {
+pub fn save_scan_cache(path: &Path, cache: &ScanCache) -> CoreResult<()> {
     if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).map_err(|err| format!("create {}: {err}", parent.display()))?;
+        fs::create_dir_all(parent)
+            .map_err(|err| CoreError::io("create", parent.to_path_buf(), err))?;
     }
-    let json = serde_json::to_string_pretty(cache).map_err(|err| err.to_string())?;
+    let json = serde_json::to_string_pretty(cache)?;
     let tmp = path.with_extension("json.tmp");
-    fs::write(&tmp, json + "\n").map_err(|err| format!("write {}: {err}", tmp.display()))?;
+    fs::write(&tmp, json + "\n")
+        .map_err(|err| CoreError::io("write", tmp.clone(), err))?;
     if path.exists() {
-        fs::remove_file(path).map_err(|err| format!("replace {}: {err}", path.display()))?;
+        if let Err(err) = fs::remove_file(path) {
+            let _ = fs::remove_file(&tmp);
+            return Err(CoreError::io("replace", path.to_path_buf(), err));
+        }
     }
     fs::rename(&tmp, path).map_err(|err| {
         let _ = fs::remove_file(&tmp);
-        format!("rename {}: {err}", path.display())
+        CoreError::io("rename", path.to_path_buf(), err)
     })
 }
 

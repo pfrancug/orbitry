@@ -3,6 +3,8 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use crate::error::{CoreError, CoreResult};
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum ScriptKind {
@@ -371,22 +373,30 @@ pub fn instance_path() -> PathBuf {
     config_path().with_file_name("instance.json")
 }
 
-pub fn load_config(path: &Path) -> Result<Config, String> {
-    if !path.exists() {
-        return Ok(Config::default());
-    }
-    let data = fs::read(path).map_err(|err| format!("read {}: {err}", path.display()))?;
+/// Missing file (first run) is an `Ok` default config. A present file that
+/// cannot be read or parsed is an `Err` — callers must not silently treat
+/// it as defaults; the server logs it and surfaces a warning instead.
+pub fn load_config(path: &Path) -> CoreResult<Config> {
+    let data = match fs::read(path) {
+        Ok(data) => data,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(Config::default());
+        }
+        Err(err) => return Err(CoreError::read(path, err)),
+    };
     let data = strip_bom(&data);
     let mut value: serde_json::Value =
-        serde_json::from_slice(data).map_err(|err| format!("parse {}: {err}", path.display()))?;
+        serde_json::from_slice(data).map_err(|err| CoreError::parse(path, err))?;
     let migrated = migrate_config_value(&mut value);
     let config: Config =
-        serde_json::from_value(value).map_err(|err| format!("parse {}: {err}", path.display()))?;
+        serde_json::from_value(value).map_err(|err| CoreError::parse(path, err))?;
     let mut config = config;
     config.normalize_bridge_opt_ins();
     if migrated {
         // Persist on/off so older "auto" does not linger on disk.
-        let _ = save_config(path, &config);
+        if let Err(err) = save_config(path, &config) {
+            eprintln!("orbitry: config: saving migrated config failed: {err}");
+        }
     }
     Ok(config)
 }
@@ -414,12 +424,14 @@ fn migrate_config_value(value: &mut serde_json::Value) -> bool {
     changed
 }
 
-pub fn save_config(path: &Path, config: &Config) -> Result<(), String> {
+pub fn save_config(path: &Path, config: &Config) -> CoreResult<()> {
     if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).map_err(|err| format!("create {}: {err}", parent.display()))?;
+        fs::create_dir_all(parent)
+            .map_err(|err| CoreError::io("create", parent.to_path_buf(), err))?;
     }
-    let json = serde_json::to_string_pretty(config).map_err(|err| err.to_string())?;
-    fs::write(path, json + "\n").map_err(|err| format!("write {}: {err}", path.display()))
+    let json = serde_json::to_string_pretty(config)?;
+    fs::write(path, json + "\n")
+        .map_err(|err| CoreError::io("write", path.to_path_buf(), err))
 }
 
 pub fn default_kind_patterns() -> Vec<(ScriptKind, &'static str)> {

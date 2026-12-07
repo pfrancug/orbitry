@@ -10,6 +10,7 @@ use std::process::Stdio;
 
 use serde::{Deserialize, Serialize};
 
+use crate::error::{CoreError, CoreResult};
 use crate::health::HealthInfo;
 use crate::ports::{localhost_url, merge_ports, preferred_port_name, PortInfo, PortSource};
 use crate::warnings::Warning;
@@ -413,7 +414,7 @@ fn path_with_node_bins(start: &Path) -> std::ffi::OsString {
     path
 }
 
-pub fn kill_process_tree(pid: u32) -> Result<(), String> {
+pub fn kill_process_tree(pid: u32) -> CoreResult<()> {
     #[cfg(windows)]
     {
         let _ = std::process::Command::new("taskkill")
@@ -422,7 +423,7 @@ pub fn kill_process_tree(pid: u32) -> Result<(), String> {
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .status()
-            .map_err(|err| format!("taskkill {pid}: {err}"))?;
+            .map_err(|err| CoreError::message(format!("taskkill {pid}: {err}")))?;
         Ok(())
     }
     #[cfg(unix)]
@@ -434,7 +435,7 @@ pub fn kill_process_tree(pid: u32) -> Result<(), String> {
     }
 }
 
-pub fn kill_process_tree_force(pid: u32) -> Result<(), String> {
+pub fn kill_process_tree_force(pid: u32) -> CoreResult<()> {
     #[cfg(windows)]
     {
         kill_process_tree(pid)
@@ -451,26 +452,26 @@ pub fn kill_process_tree_force(pid: u32) -> Result<(), String> {
 /// Re-check the stored process start time immediately before killing.
 /// Returns an error (and kills nothing) when the start time is unknown
 /// or no longer matches the PID, e.g. after PID reuse.
-fn check_pid_still_same(pid: u32, process_start: Option<u64>) -> Result<(), String> {
+fn check_pid_still_same(pid: u32, process_start: Option<u64>) -> CoreResult<()> {
     let Some(start) = process_start else {
-        return Err(format!(
+        return Err(CoreError::message(format!(
             "refusing to kill pid {pid}: process start time unknown"
-        ));
+        )));
     };
     if !crate::metrics::pid_still_same(pid, start) {
-        return Err(format!(
+        return Err(CoreError::message(format!(
             "refusing to kill pid {pid}: process start time does not match stored start"
-        ));
+        )));
     }
     Ok(())
 }
 
-pub fn kill_process_tree_checked(pid: u32, process_start: Option<u64>) -> Result<(), String> {
+pub fn kill_process_tree_checked(pid: u32, process_start: Option<u64>) -> CoreResult<()> {
     check_pid_still_same(pid, process_start)?;
     kill_process_tree(pid)
 }
 
-pub fn kill_process_tree_force_checked(pid: u32, process_start: Option<u64>) -> Result<(), String> {
+pub fn kill_process_tree_force_checked(pid: u32, process_start: Option<u64>) -> CoreResult<()> {
     check_pid_still_same(pid, process_start)?;
     kill_process_tree_force(pid)
 }

@@ -11,6 +11,7 @@ use tokio::sync::{broadcast, Mutex};
 
 use crate::config::PortOverride;
 use crate::display_path;
+use crate::error::{CoreError, CoreResult};
 use crate::health::{check_health, HealthInfo, HealthStatus};
 use crate::logpump::apply_detach_flags;
 #[cfg(windows)]
@@ -47,6 +48,9 @@ pub struct ProcessManager {
 struct Inner {
     runs: HashMap<String, RunRecord>,
     overrides: Vec<PortOverride>,
+    /// Set when the persisted run registry was present but unreadable or
+    /// corrupt at restore time; surfaced by the server as a warning.
+    restore_error: Option<CoreError>,
 }
 
 struct RunRecord {
@@ -76,6 +80,7 @@ impl ProcessManager {
             inner: Mutex::new(Inner {
                 runs: HashMap::new(),
                 overrides: Vec::new(),
+                restore_error: None,
             }),
             log_limit_mb: AtomicU32::new(DEFAULT_LOG_LIMIT_MB),
             pids: RunPidIndex::default(),
@@ -102,11 +107,33 @@ impl ProcessManager {
         let _ = ensure_logs_dir();
         let _ = write_log_limit(self.log_limit_mb());
         let path = runs_path();
-        let Ok(data) = std::fs::read(&path) else {
-            self.spawn_reaper();
-            return;
+        let data = match std::fs::read(&path) {
+            Ok(data) => data,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                self.spawn_reaper();
+                return;
+            }
+            Err(err) => {
+                // Present but unreadable: log and remember it for the
+                // dashboard warning. Return without persisting, so the
+                // stored registry is not overwritten with an empty list.
+                let core = CoreError::read(&path, err);
+                eprintln!("orbitry: runs: {core}");
+                self.inner.lock().await.restore_error = Some(core);
+                self.spawn_reaper();
+                return;
+            }
         };
-        let persisted: Vec<Run> = serde_json::from_slice(&data).unwrap_or_default();
+        let persisted: Vec<Run> = match serde_json::from_slice(&data) {
+            Ok(persisted) => persisted,
+            Err(err) => {
+                let core = CoreError::parse(&path, err);
+                eprintln!("orbitry: runs: {core}");
+                self.inner.lock().await.restore_error = Some(core);
+                self.spawn_reaper();
+                return;
+            }
+        };
         for mut info in persisted {
             let id = info.id.clone();
             let was_running = info.status == RunStatus::Running;
@@ -154,6 +181,11 @@ impl ProcessManager {
         self.spawn_reaper();
         let manager = Arc::clone(self);
         tokio::task::spawn_blocking(move || manager.cleanup_now());
+    }
+
+    /// Present-but-corrupt run registry error recorded by `restore`, if any.
+    pub async fn restore_error(&self) -> Option<CoreError> {
+        self.inner.lock().await.restore_error.clone()
     }
 
     pub async fn start(
@@ -270,7 +302,7 @@ impl ProcessManager {
         let file_cap = file_cap_bytes(self.log_limit_mb());
         let child_and_pid =
             spawn_detached_app(pm, &script, &cwd, &log_path, file_cap, kind, &target)
-                .map_err(StartError::Message)?;
+                .map_err(|err| StartError::Message(err.to_string()))?;
         let (mut child, pid) = child_and_pid;
         let process_start = pid.and_then(process_start_time);
 
@@ -358,13 +390,13 @@ impl ProcessManager {
             .map(|rec| rec.info.id.clone())
     }
 
-    pub async fn stop(&self, id: &str) -> Result<Run, String> {
+    pub async fn stop(&self, id: &str) -> CoreResult<Run> {
         let (pid, process_start) = {
             let mut inner = self.inner.lock().await;
             let rec = inner
                 .runs
                 .get_mut(id)
-                .ok_or_else(|| "run not found".to_string())?;
+                .ok_or_else(|| CoreError::message("run not found"))?;
             if rec.info.status != RunStatus::Running {
                 return Ok(rec.info.clone());
             }
@@ -388,7 +420,7 @@ impl ProcessManager {
                         return Ok(rec.info.clone());
                     }
                 } else {
-                    return Err("run not found".into());
+                    return Err(CoreError::message("run not found"));
                 }
             }
             if tokio::time::Instant::now() >= deadline {
@@ -402,7 +434,7 @@ impl ProcessManager {
                     .runs
                     .get(id)
                     .map(|rec| rec.info.clone())
-                    .ok_or_else(|| "run not found".to_string());
+                    .ok_or_else(|| CoreError::message("run not found"));
             }
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
@@ -918,15 +950,15 @@ fn spawn_detached_app(
     file_cap: u64,
     kind: SpawnKind,
     target: &SpawnTarget,
-) -> Result<(tokio::process::Child, Option<u32>), String> {
+) -> CoreResult<(tokio::process::Child, Option<u32>)> {
     let (reader, writer) =
-        os_pipe::pipe().map_err(|err| format!("log pipe: {err}"))?;
+        os_pipe::pipe().map_err(|err| CoreError::message(format!("log pipe: {err}")))?;
     let writer_err = writer
         .try_clone()
-        .map_err(|err| format!("log pipe: {err}"))?;
+        .map_err(|err| CoreError::message(format!("log pipe: {err}")))?;
 
     let mut pump_cmd = std::process::Command::new(
-        crate::logpump::ensure_logpump_exe().map_err(|err| format!("logpump: {err}"))?,
+        crate::logpump::ensure_logpump_exe().map_err(|err| CoreError::message(format!("logpump: {err}")))?,
     );
     pump_cmd
         .args([
@@ -951,7 +983,7 @@ fn spawn_detached_app(
             }
             pump_cmd
                 .spawn()
-                .map_err(|err| format!("logpump: {err}"))?
+                .map_err(|err| CoreError::message(format!("logpump: {err}")))?
         }
     };
     std::thread::spawn(move || {
@@ -983,7 +1015,7 @@ fn spawn_detached_app(
                 }
                 (SpawnKind::Script, SpawnTarget::Npm) => format!("{pm} run {script}"),
             };
-            Err(format!("spawn {command}: {err}"))
+            Err(CoreError::message(format!("spawn {command}: {err}")))
         }
     }
 }

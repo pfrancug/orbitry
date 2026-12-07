@@ -13,7 +13,7 @@ use argon2::password_hash::{
 use argon2::Argon2;
 use axum::http::header::COOKIE;
 use axum::http::{HeaderMap, HeaderValue};
-use orbitry_core::now_ms;
+use orbitry_core::{now_ms, CoreError};
 use rand::RngCore;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -42,24 +42,34 @@ pub struct AuthState {
     sessions: Mutex<HashMap<String, i64>>,
     failures: Mutex<HashMap<String, FailBucket>>,
     sessions_path: PathBuf,
+    load_error: Option<CoreError>,
 }
 
 impl AuthState {
     pub fn new(config_path: &Path) -> Self {
         let sessions_path = config_path.with_file_name("sessions.json");
-        let sessions = load_sessions(&sessions_path);
+        let (sessions, load_error) = load_sessions(&sessions_path);
         Self {
             sessions: Mutex::new(sessions),
             failures: Mutex::new(HashMap::new()),
             sessions_path,
+            load_error,
         }
+    }
+
+    /// Present-but-corrupt/unreadable sessions file error from startup, if any.
+    /// A missing file is not an error: it loads as no sessions.
+    pub fn load_error(&self) -> Option<&CoreError> {
+        self.load_error.as_ref()
     }
 
     pub fn invalidate_all(&self) {
         if let Ok(mut sessions) = self.sessions.lock() {
             sessions.clear();
         }
-        let _ = save_sessions(&self.sessions_path, &HashMap::new());
+        if let Err(err) = save_sessions(&self.sessions_path, &HashMap::new()) {
+            eprintln!("orbitry: sessions: saving cleared sessions failed: {err}");
+        }
     }
 
     pub fn create_session(&self) -> Result<String, String> {
@@ -78,7 +88,9 @@ impl AuthState {
     pub fn revoke_session(&self, token: &str) {
         if let Ok(mut sessions) = self.sessions.lock() {
             sessions.remove(&hash_session_token(token));
-            let _ = save_sessions(&self.sessions_path, &sessions);
+            if let Err(err) = save_sessions(&self.sessions_path, &sessions) {
+                eprintln!("orbitry: sessions: saving sessions failed: {err}");
+            }
         }
     }
 
@@ -93,7 +105,9 @@ impl AuthState {
             Some(exp) if *exp > now => true,
             Some(_) => {
                 sessions.remove(&token_hash);
-                let _ = save_sessions(&self.sessions_path, &sessions);
+                if let Err(err) = save_sessions(&self.sessions_path, &sessions) {
+                    eprintln!("orbitry: sessions: saving sessions failed: {err}");
+                }
                 false
             }
             None => false,
@@ -237,19 +251,38 @@ fn hash_session_token(token: &str) -> String {
     digest.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-fn load_sessions(path: &Path) -> HashMap<String, i64> {
-    let Ok(data) = fs::read(path) else {
-        return HashMap::new();
+/// Missing file loads as no sessions (first run). A present file that
+/// cannot be read or parsed returns the error so the caller can log it
+/// and surface a warning instead of silently dropping every session.
+fn load_sessions(path: &Path) -> (HashMap<String, i64>, Option<CoreError>) {
+    let data = match fs::read(path) {
+        Ok(data) => data,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            return (HashMap::new(), None);
+        }
+        Err(err) => {
+            let core = CoreError::read(path, err);
+            eprintln!("orbitry: sessions: {core}");
+            return (HashMap::new(), Some(core));
+        }
     };
-    let Ok(items) = serde_json::from_slice::<Vec<StoredSession>>(&data) else {
-        return HashMap::new();
+    let items: Vec<StoredSession> = match serde_json::from_slice(&data) {
+        Ok(items) => items,
+        Err(err) => {
+            let core = CoreError::parse(path, err);
+            eprintln!("orbitry: sessions: {core}");
+            return (HashMap::new(), Some(core));
+        }
     };
     let now = now_ms();
-    items
-        .into_iter()
-        .filter(|item| item.expires_at > now && !item.token_hash.is_empty())
-        .map(|item| (item.token_hash, item.expires_at))
-        .collect()
+    (
+        items
+            .into_iter()
+            .filter(|item| item.expires_at > now && !item.token_hash.is_empty())
+            .map(|item| (item.token_hash, item.expires_at))
+            .collect(),
+        None,
+    )
 }
 
 fn save_sessions(path: &Path, sessions: &HashMap<String, i64>) -> Result<(), String> {

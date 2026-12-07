@@ -11,13 +11,14 @@ use tokio::process::Command;
 use tokio::time::timeout;
 
 use crate::config::display_path;
+use crate::error::{CoreError, CoreResult};
 use crate::group::RepoGroup;
 #[cfg(windows)]
 use crate::logpump::create_no_window_flags;
 
 use std::sync::Mutex;
 
-static DOCKER_CLI: Mutex<Option<(std::time::Instant, Result<String, String>)>> =
+static DOCKER_CLI: Mutex<Option<(std::time::Instant, Result<String, CoreError>)>> =
     Mutex::new(None);
 
 const CLI_TIMEOUT: Duration = Duration::from_secs(2);
@@ -181,7 +182,7 @@ pub async fn refresh_compose(projects: &mut [ComposeProject]) {
                 project.docker_command = Some(command.clone());
                 project.error = None;
                 if let Err(err) = fill_live_state(project, command).await {
-                    project.error = Some(err);
+                    project.error = Some(err.to_string());
                 }
             }
         }
@@ -189,7 +190,7 @@ pub async fn refresh_compose(projects: &mut [ComposeProject]) {
             for project in projects.iter_mut() {
                 project.docker_available = false;
                 project.docker_command = None;
-                project.error = Some(err.clone());
+                project.error = Some(err.to_string());
             }
         }
     }
@@ -197,21 +198,22 @@ pub async fn refresh_compose(projects: &mut [ComposeProject]) {
 
 /// Reject service names that are empty, start with `-` (option injection),
 /// or contain anything other than letters, digits, dot, underscore, and dash.
-pub fn validate_compose_service(service: &str) -> Result<(), String> {
+pub fn validate_compose_service(service: &str) -> CoreResult<()> {
     if service.is_empty() {
-        return Err("docker service name must not be empty".into());
+        return Err(CoreError::message("docker service name must not be empty"));
     }
     if service.starts_with('-') {
-        return Err("docker service name must not start with '-'".into());
+        return Err(CoreError::message(
+            "docker service name must not start with '-'",
+        ));
     }
     if !service
         .chars()
         .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '.' | '_' | '-'))
     {
-        return Err(
-            "docker service name may only contain letters, digits, dot, underscore, and dash"
-                .into(),
-        );
+        return Err(CoreError::message(
+            "docker service name may only contain letters, digits, dot, underscore, and dash",
+        ));
     }
     Ok(())
 }
@@ -220,7 +222,7 @@ pub async fn run_compose_action(
     project: &ComposeProject,
     action: ComposeAction,
     service: Option<&str>,
-) -> Result<String, String> {
+) -> CoreResult<String> {
     if let Some(service) = service {
         validate_compose_service(service)?;
     }
@@ -249,7 +251,7 @@ pub async fn run_compose_action(
 pub async fn compose_logs(
     project: &ComposeProject,
     service: Option<&str>,
-) -> Result<String, String> {
+) -> CoreResult<String> {
     if let Some(service) = service {
         validate_compose_service(service)?;
     }
@@ -283,7 +285,7 @@ fn compose_args(command: &str, project: &ComposeProject) -> Vec<String> {
     args
 }
 
-async fn fill_live_state(project: &mut ComposeProject, command: &str) -> Result<(), String> {
+async fn fill_live_state(project: &mut ComposeProject, command: &str) -> CoreResult<()> {
     let mut args = compose_args(command, project);
     args.extend(["ps".into(), "-a".into(), "--format".into(), "json".into()]);
     let raw = run_docker(command, &args, CLI_TIMEOUT).await?;
@@ -413,7 +415,7 @@ fn split_ports(text: &str) -> Vec<String> {
         .collect()
 }
 
-fn cached_docker_cli() -> Option<Result<String, String>> {
+fn cached_docker_cli() -> Option<Result<String, CoreError>> {
     let Ok(guard) = DOCKER_CLI.lock() else {
         return None;
     };
@@ -430,14 +432,14 @@ fn cached_docker_cli() -> Option<Result<String, String>> {
     }
 }
 
-fn store_docker_cli(result: Result<String, String>) -> Result<String, String> {
+fn store_docker_cli(result: Result<String, CoreError>) -> Result<String, CoreError> {
     if let Ok(mut guard) = DOCKER_CLI.lock() {
         *guard = Some((std::time::Instant::now(), result.clone()));
     }
     result
 }
 
-async fn detect_docker_cli() -> Result<String, String> {
+async fn detect_docker_cli() -> CoreResult<String> {
     if let Some(cached) = cached_docker_cli() {
         return cached;
     }
@@ -449,11 +451,11 @@ async fn detect_docker_cli() -> Result<String, String> {
     }
     match run_docker("docker-compose", &["version".into()], CLI_TIMEOUT).await {
         Ok(_) => store_docker_cli(Ok("docker-compose".into())),
-        Err(_) => store_docker_cli(Err("Docker is not available".into())),
+        Err(_) => store_docker_cli(Err(CoreError::message("Docker is not available"))),
     }
 }
 
-async fn run_docker(program: &str, args: &[String], max: Duration) -> Result<String, String> {
+async fn run_docker(program: &str, args: &[String], max: Duration) -> CoreResult<String> {
     let mut cmd = hidden_command(program);
     cmd.args(args);
     cmd.stdin(Stdio::null());
@@ -469,14 +471,17 @@ async fn run_docker(program: &str, args: &[String], max: Duration) -> Result<Str
             } else {
                 let detail = stderr.trim();
                 if detail.is_empty() {
-                    Err(format!("{program} exited with {}", output.status))
+                    Err(CoreError::message(format!(
+                        "{program} exited with {}",
+                        output.status
+                    )))
                 } else {
-                    Err(detail.to_string())
+                    Err(CoreError::message(detail.to_string()))
                 }
             }
         }
-        Ok(Err(err)) => Err(format!("{program}: {err}")),
-        Err(_) => Err(format!("{program} timed out")),
+        Ok(Err(err)) => Err(CoreError::message(format!("{program}: {err}"))),
+        Err(_) => Err(CoreError::message(format!("{program} timed out"))),
     }
 }
 

@@ -16,7 +16,7 @@ mod update;
 use std::path::PathBuf;
 
 use clap::Parser;
-use orbitry_core::{config_path, load_config, save_config};
+use orbitry_core::{config_path, load_config, save_config, Config};
 use tokio::sync::mpsc;
 
 use crate::browser::{open_dashboard, show_error};
@@ -87,13 +87,29 @@ fn run(args: Args) -> Result<(), String> {
     let _ = orbitry_core::refresh_autostart_path();
 
     let path = config_path();
-    let mut config = load_config(&path)?;
+    // Missing config = defaults (first run). Present-but-corrupt config is
+    // logged here and surfaced as a dashboard warning by the server; the
+    // file itself is left untouched (in particular, --root below must not
+    // overwrite it with defaults).
+    let mut config_loaded = true;
+    let mut config = match load_config(&path) {
+        Ok(config) => config,
+        Err(err) => {
+            eprintln!("orbitry: config: {err}");
+            config_loaded = false;
+            Config::default()
+        }
+    };
     for root in &args.root {
         let displayed = orbitry_core::display_path(&orbitry_core::canonical(root));
         config = config.with_root(displayed);
     }
-    if !args.root.is_empty() {
-        save_config(&path, &config)?;
+    if !args.root.is_empty() && config_loaded {
+        save_config(&path, &config).map_err(|err| err.to_string())?;
+    } else if !args.root.is_empty() {
+        eprintln!(
+            "orbitry: config: --root not saved because the config file could not be loaded"
+        );
     }
 
     let lock = match if args.replace_wait.is_some() {

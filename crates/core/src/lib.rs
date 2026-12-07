@@ -9,6 +9,7 @@ mod bridge;
 mod config;
 mod databases;
 mod docker;
+mod error;
 mod git;
 mod group;
 mod health;
@@ -50,6 +51,7 @@ pub use config::{
 };
 pub use ai::detect_ai_dependencies;
 pub use databases::{detect_databases, DatabaseInfo, DatabaseSource};
+pub use error::{CoreError, CoreResult};
 pub use git::{find_git_root, GitInfo};
 pub use health::{check_health, HealthInfo, HealthStatus};
 pub use group::{group_projects, PartRole, ProjectPart, RepoGroup};

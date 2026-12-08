@@ -112,11 +112,6 @@
     color: var(--muted);
     line-height: 1.45;
   }
-  .plugin-reads code {
-    font-family: var(--mono);
-    font-size: var(--font-size-xs);
-    color: var(--text);
-  }
   .plugin-versions {
     list-style: none;
     margin: 0 0 0.65rem;

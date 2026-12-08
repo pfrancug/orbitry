@@ -113,11 +113,6 @@
     color: var(--muted);
     line-height: 1.45;
   }
-  .plugin-reads code {
-    font-family: var(--mono);
-    font-size: var(--font-size-xs);
-    color: var(--text);
-  }
   .check-row {
     display: flex;
     align-items: center;

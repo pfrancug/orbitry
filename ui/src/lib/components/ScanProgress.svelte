@@ -90,6 +90,12 @@
     show();
   }
 
+  function onFocusOut(event: FocusEvent) {
+    const next = event.relatedTarget as Node | null;
+    if (next && root?.contains(next)) return;
+    hideSoon();
+  }
+
   function onPointerDown(event: PointerEvent) {
     if (!open) return;
     const target = event.target;
@@ -116,14 +122,6 @@
   <div
     class="scan-progress"
     bind:this={root}
-    onmouseenter={show}
-    onmouseleave={hideSoon}
-    onfocusin={show}
-    onfocusout={(event) => {
-      const next = event.relatedTarget as Node | null;
-      if (next && root?.contains(next)) return;
-      hideSoon();
-    }}
   >
     <button
       class="scan-progress-pill"
@@ -133,6 +131,10 @@
       aria-haspopup="dialog"
       aria-describedby={POPOVER_ID}
       onclick={togglePinned}
+      onmouseenter={show}
+      onmouseleave={hideSoon}
+      onfocusin={show}
+      onfocusout={onFocusOut}
     >
       {#if determinate}
         <span
@@ -158,7 +160,12 @@
       class="scan-progress-popover"
       role="dialog"
       aria-label={t("scanProgress.detailsTitle")}
+      tabindex="-1"
       hidden={!open}
+      onmouseenter={show}
+      onmouseleave={hideSoon}
+      onfocusin={show}
+      onfocusout={onFocusOut}
     >
       <div class="scan-progress-head">
         <strong>{statusText}</strong>

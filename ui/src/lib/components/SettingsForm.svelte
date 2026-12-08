@@ -577,7 +577,6 @@
   }
   .log-limit-row { margin-top: 0.55rem; }
   .log-limit-row select { min-width: 8rem; }
-  .bridge-reads { margin-top: -0.35rem; }
   .update-check-row {
     align-items: flex-start;
     flex-wrap: wrap;

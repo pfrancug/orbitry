@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.18.2] - 2026-12-09
+
+### Changed
+
+- Settings uses one measure for every section instead of a narrow reading column, and the whole window stops growing at laptop width: on a wider monitor the layout keeps the 1920 width and the rest stays as margin.
+- The Technologies panel scales with the window: four cards per row on wide screens, three on a normal desktop, two on a small one, one on a phone, with equal row heights.
+- Ports read from project config files are no longer a separate entry: they live inside the Node.js card as a short list of what Node covers (Vite, Next.js, Astro) with one switch, described in plain words instead of the internal "config bridge" name.
+
+### Fixed
+
+- Long tool paths inside the Technologies cards stay inside the card and truncate with an ellipsis; the full path remains available on hover and in the expanded details.
+
 ## [0.18.1] - 2026-12-08
 
 ### Fixed

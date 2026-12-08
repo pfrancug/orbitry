@@ -25,7 +25,7 @@ Behavior preserved from the pre-plugin eligibility rules:
 - Discovery boundary unchanged: only top-level `*.ahk` files in a project
   folder are registered, deeper ones are not.
 
-Disabling the plugin (Settings → Plugins, `ahkPlugin=false`) removes the
+Disabling the plugin (Settings → Technologies, `ahkPlugin=false`) removes the
 marker again, so package scripts that merely invoke an `.ahk` file stay
 listed as generic `Other` scripts without autostart eligibility. Top-level
 `.ahk` files are then not registered by this plugin at all (existing

@@ -32,6 +32,21 @@ struct StoredSession {
     expires_at: i64,
 }
 
+/// On-disk shape accepted at load. Current entries carry `token_hash`;
+/// pre-hardening entries carry a plaintext `token` instead and are
+/// dropped by `load_sessions` (never trusted as sessions). Both fields
+/// are optional here so a legacy file parses and can be classified;
+/// `expires_at` stays required, so other malformed shapes still fail.
+#[derive(Debug, Deserialize)]
+#[allow(dead_code)] // `token` is type-checked by Serde but never trusted or used.
+struct StoredSessionLoad {
+    #[serde(default)]
+    token_hash: Option<String>,
+    #[serde(default)]
+    token: Option<String>,
+    expires_at: i64,
+}
+
 #[derive(Default)]
 struct FailBucket {
     count: u32,
@@ -273,6 +288,13 @@ fn hash_session_token(token: &str) -> String {
 /// Missing file loads as no sessions (first run). A present file that
 /// cannot be read or parsed returns the error so the caller can log it
 /// and surface a warning instead of silently dropping every session.
+/// Legacy pre-hardening entries (no `token_hash`; the old format
+/// carried a plaintext `token` instead) are dropped without an error:
+/// they are never trusted as hashed sessions, so the user simply
+/// signs in again; the next save rewrites the file in the current
+/// hashed format. Any other malformed shape (invalid JSON, wrong
+/// field types, missing `expires_at`) still returns the error
+/// (fail closed).
 fn load_sessions(path: &Path) -> (HashMap<String, i64>, Option<CoreError>) {
     let data = match fs::read(path) {
         Ok(data) => data,
@@ -285,7 +307,7 @@ fn load_sessions(path: &Path) -> (HashMap<String, i64>, Option<CoreError>) {
             return (HashMap::new(), Some(core));
         }
     };
-    let items: Vec<StoredSession> = match serde_json::from_slice(&data) {
+    let items: Vec<StoredSessionLoad> = match serde_json::from_slice(&data) {
         Ok(items) => items,
         Err(err) => {
             let core = CoreError::parse(path, err);
@@ -294,14 +316,31 @@ fn load_sessions(path: &Path) -> (HashMap<String, i64>, Option<CoreError>) {
         }
     };
     let now = now_ms();
-    (
-        items
-            .into_iter()
-            .filter(|item| item.expires_at > now && !item.token_hash.is_empty())
-            .map(|item| (item.token_hash, item.expires_at))
-            .collect(),
-        None,
-    )
+    let mut sessions: HashMap<String, i64> = HashMap::new();
+    let mut legacy_dropped = 0usize;
+    for item in items {
+        match item.token_hash {
+            Some(token_hash) if !token_hash.is_empty() => {
+                if item.expires_at > now {
+                    sessions.insert(token_hash, item.expires_at);
+                }
+            }
+            // Empty hash: dropped silently, as before.
+            Some(_) => {}
+            // No token_hash: legacy plaintext-token entry (or a
+            // credential-less one). Dropped, not corruption; the
+            // plaintext `token`, if present, is never trusted.
+            None => {
+                legacy_dropped += 1;
+            }
+        }
+    }
+    if legacy_dropped > 0 {
+        eprintln!(
+            "orbitry: sessions: dropped {legacy_dropped} legacy session(s) without token_hash; sign-in again required"
+        );
+    }
+    (sessions, None)
 }
 
 fn save_sessions(path: &Path, sessions: &HashMap<String, i64>) -> Result<(), String> {
@@ -508,5 +547,92 @@ mod tests {
         assert!(bucket.locked_until.is_none());
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn legacy_sessions_without_token_hash_dropped_and_rewritten_hashed() {
+        let (dir, config) = temp_config("legacy");
+        let legacy_token = "legacy-plaintext-token";
+        let expires_at = now_ms() + 60_000;
+        // Pre-hardening fixture (before 75cfcc3): plaintext `token`, no
+        // `token_hash`. Mixed with one current-format entry to prove the
+        // rest of the file still loads normally.
+        let fixture = format!(
+            r#"[
+                {{"token": "{legacy_token}", "expires_at": {expires_at}}},
+                {{"token_hash": "{}", "expires_at": {expires_at}}}
+            ]"#,
+            hash_session_token("live-token")
+        );
+        fs::write(dir.join("sessions.json"), fixture).unwrap();
+
+        let auth = AuthState::new(&config);
+        assert!(
+            auth.load_error().is_none(),
+            "legacy shape must not surface as corruption: {:?}",
+            auth.load_error()
+        );
+        assert!(
+            !auth.session_valid(legacy_token),
+            "legacy plaintext session dropped"
+        );
+        assert!(
+            auth.session_valid("live-token"),
+            "current-format entry still loads"
+        );
+
+        // Next save rewrites the file in the current hashed format.
+        let token = auth.create_session().unwrap();
+        let on_disk = fs::read_to_string(dir.join("sessions.json")).unwrap();
+        assert!(
+            !on_disk.contains(legacy_token),
+            "legacy plaintext token must not survive rewrite: {on_disk}"
+        );
+        assert!(
+            !on_disk.contains("\"token\":"),
+            "no plaintext token field after rewrite: {on_disk}"
+        );
+        let rewritten: Vec<StoredSession> =
+            serde_json::from_str(&on_disk).expect("rewritten file parses as current format");
+        assert!(rewritten.iter().all(|item| !item.token_hash.is_empty()));
+        assert!(rewritten
+            .iter()
+            .any(|item| item.token_hash == hash_session_token(&token)));
+        assert!(rewritten
+            .iter()
+            .any(|item| item.token_hash == hash_session_token("live-token")));
+
+        let reloaded = AuthState::new(&config);
+        assert!(reloaded.load_error().is_none());
+        assert!(reloaded.session_valid(&token));
+        assert!(reloaded.session_valid("live-token"));
+        assert!(!reloaded.session_valid(legacy_token));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn malformed_sessions_still_surface_load_error() {
+        for (tag, contents) in [
+            ("malformed-json", "{not json"),
+            (
+                "malformed-type",
+                r#"[{"token_hash": 123, "expires_at": 9999999999999}]"#,
+            ),
+            (
+                "malformed-legacy-type",
+                r#"[{"token": 123, "expires_at": 9999999999999}]"#,
+            ),
+        ] {
+            let (dir, config) = temp_config(tag);
+            fs::write(dir.join("sessions.json"), contents).unwrap();
+            let auth = AuthState::new(&config);
+            assert!(
+                auth.load_error().is_some(),
+                "{tag}: genuinely malformed file must surface load_error"
+            );
+            assert!(!auth.session_valid("anything"));
+            let _ = fs::remove_dir_all(&dir);
+        }
     }
 }

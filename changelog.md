@@ -5,6 +5,25 @@ All notable changes to Orbitry are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- Technology detection runs through the plugin registry: each language support (Node.js, Rust, Python, Docker, Swift, Go) is a plugin in `plugins/<id>/` with its own classifier, manifest and README, and core dispatches detectors by iterating the registry instead of matching technology ids. Every detector declares file markers and the project kind it yields, so a project's kind comes from registry data — one distinct declared kind is that kind, several distinct kinds are mixed, and no match is the generic git fallback.
+- A Go detector plugin: `go.mod` projects are recognised through the registry, with the module name, framework and dependency signals collected by the plugin, a Settings toggle (`langGo`, on by default), and a scan-cache fingerprint that invalidates when the toggle changes.
+- Settings shows one uniform Technologies panel: every detector has the same card with its local brand mark, a runtime row (tool version where a probe exists, "unknown" when it cannot be probed), an official-site link and an enable toggle, with Polish and English strings for each.
+
+### Changed
+
+- Core keeps no technology-specific framework strings: the framework value for a recognised project is produced by the plugin that matched. The legacy databases entry point also reads dependency lists through the same classifiers, so core no longer carries its own `go.mod` reader.
+- Scanning defaults to git repositories only: folders that are not git repositories stay hidden from the dashboard until the marker-based scan is enabled in Settings.
+- Also in this batch: the dashboard problems indicator, recently-used script list and sidebar badge layout were reworked, and config/auth loading tolerates partial payloads instead of breaking a page.
+
+### Fixed
+
+- Disabled detectors stay silent end to end: with Node detection off, npm workspace members are no longer expanded, and a directory without a matching enabled detector still appears as a generic git project (no names, frameworks, scripts or dependency databases invented).
+- Plugin dispatch and kind resolution are covered by scan tests for registry order, mixed and single-kind projects, the Go plugin, a disabled detector falling back to the next match or the generic project, and an empty registry matching nothing.
+
 ## [0.17.0] - 2026-12-08
 
 ### Added

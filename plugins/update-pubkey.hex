@@ -14,3 +14,5 @@
 # (see docs/update-signing.md). Once the one-time key ceremony is done,
 # put ONLY the public half here (hex, public material — safe to commit)
 # and the update flow becomes fail-closed on missing/invalid signatures.
+
+c03a213d8acb5dbc4306b72d2c27a1d711a2b00883447f27931fec845ad17bc3

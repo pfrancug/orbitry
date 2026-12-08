@@ -205,6 +205,9 @@ export type AppConfig = {
   defaultPatterns: { kind: ScriptKind; pattern: string }[];
   portOverrides?: PortOverride[];
   configBridge?: ConfigBridgeMode;
+  /** Bridge opt-in roots/projects. Present on /api/config when set server-side. */
+  bridgeOptInRoots?: string[];
+  bridgeOptInProjects?: string[];
   autoCheckUpdates?: boolean;
   logLimitMb?: number;
   /**

@@ -13,17 +13,17 @@ jobs:
     name: Check
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 22
           cache: npm
           cache-dependency-path: ui/package-lock.json
 
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
 
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
 
       - name: Install Linux tray dependencies
         run: |
@@ -39,6 +39,18 @@ jobs:
         working-directory: ui
         run: npm ci && npm run build
 
+      # Report-only until the baseline below is fixed: local `npm audit` in ui/
+      # found 1 high, 2 low, 0 moderate/critical (total 3) - @sveltejs/kit
+      # <=3.1.0 high (GHSA-pfhg-q3qv-9q6r, GHSA-27mw-82g8-phjj,
+      # GHSA-3r8g-jcqq-3p5j, GHSA-6cf5-gc4q-fm3x), cookie <0.7.0 low
+      # (GHSA-pxg6-pf52-xh8x), and @sveltejs/adapter-static low via
+      # @sveltejs/kit. The fix needs a breaking @sveltejs/kit 3.5.1 upgrade;
+      # remove continue-on-error once `npm audit` is clean (tightening TODO).
+      - name: npm audit
+        working-directory: ui
+        continue-on-error: true
+        run: npm audit
+
       - name: UI smoke
         run: |
           npm install --no-save --prefix ui playwright@1.55.0
@@ -46,3 +58,14 @@ jobs:
           node scripts/ui-smoke.mjs
       - name: Check Rust
         run: cargo check -p orbitry-core -p orbitry
+
+      # Report-only: no clean local baseline is verified - installing
+      # cargo-audit locally (`cargo install cargo-audit --locked`) timed out
+      # after 170s in-session (killed mid-compile), so a local pass cannot be
+      # claimed. Remove continue-on-error once a clean `cargo audit` run
+      # against the RustSec advisory DB is confirmed (tightening TODO).
+      - name: Cargo audit
+        continue-on-error: true
+        run: |
+          cargo install cargo-audit --locked
+          cargo audit

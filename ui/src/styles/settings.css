@@ -62,7 +62,14 @@
   display: flex;
   flex-direction: column;
   gap: 1rem;
-  max-width: 56rem;
+  max-width: var(--settings-measure);
+}
+/* Technologies is a card wall, not a reading column: while that category is
+   shown it may use the available content width so the grid can lay out three
+   cards. The cap stays well under the page width, so no card is ever stretched
+   edge to edge. The other categories keep the narrow measure above. */
+.settings-page:has([data-category="plugins"]) {
+  max-width: var(--settings-wide-max);
 }
 .settings-card {
   background: color-mix(in srgb, var(--panel, #15161c) 88%, transparent);

@@ -67,7 +67,14 @@
   --sidebar-rail: 56px;
   --sidebar-duration: 200ms;
   --panel-width: 440px;
-  --plugin-card-min: 220px;
+  /* Settings: reading-column measure for the text categories, a wider cap for
+     the Technologies card wall, and the minimum plugin-card width. With the
+     root at 13px, 280px gives 3 columns from ~1280px viewports up, 2 from
+     ~1000px, and 1 below that; 96rem (1248px) keeps the grid at three columns
+     at most, so no card ever stretches across the page. */
+  --settings-measure: 56rem;
+  --settings-wide-max: 96rem;
+  --plugin-card-min: 280px;
   --control-h: 28px;
   --chrome-h: 40px;
   --font-size: 13px;

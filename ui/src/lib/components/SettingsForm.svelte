@@ -212,7 +212,7 @@
       {/each}
     </nav>
 
-    <div class="settings-panels">
+    <div class="settings-panels" data-category={category}>
       {#if category === "general"}
         <section class="settings-card">
           <h2 class="settings-heading">{t("settings.folders")}</h2>

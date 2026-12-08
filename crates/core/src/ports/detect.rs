@@ -88,7 +88,7 @@ pub fn detect_ports(
     }
 
     if own_serves || include_composite_children {
-        merge_ports(&mut ports, crate::bridge::ports_for(dir, scripts));
+        merge_ports(&mut ports, crate::plugins::bridge::ports_for(dir, scripts));
     }
     ports
 }

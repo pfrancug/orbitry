@@ -98,7 +98,7 @@ pub struct ScanCache {
     pub scanned_at: i64,
     pub groups: Vec<RepoGroup>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub bridge: BTreeMap<String, crate::bridge::BridgeCacheEntry>,
+    pub bridge: BTreeMap<String, crate::plugins::bridge::BridgeCacheEntry>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

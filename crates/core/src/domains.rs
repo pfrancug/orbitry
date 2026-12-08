@@ -32,7 +32,7 @@ pub mod databases {
 
 /// Optional Node config-bridge (opt-in only; never required).
 pub mod bridge {
-    pub use crate::bridge::{bridge_status, export_cache, BridgeCacheEntry, BridgeStatus};
+    pub use crate::plugins::bridge::{bridge_status, export_cache, BridgeCacheEntry, BridgeStatus};
 }
 
 /// Managed processes: run/stop, log streaming, live refresh.

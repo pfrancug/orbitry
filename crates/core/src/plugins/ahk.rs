@@ -13,14 +13,14 @@ use crate::scripts::{DetectedScript, ScriptSource};
 use crate::ScriptKind;
 use crate::ScriptScope;
 
-include!("../../../plugins/ahk/classifier.rs");
+include!("../../../../plugins/ahk/classifier.rs");
 
 /// Plugin manifest (`plugins/ahk/plugin.json`), embedded at build time like
-/// the config-bridge plugin files in `bridge.rs`. It declares the toggle,
+/// the config-bridge plugin files in `plugins/bridge/plugin.rs`. It declares the toggle,
 /// the script type, and autostart eligibility; `classifier.rs` (included
 /// above) is the implementation that acts on it.
 #[allow(dead_code)]
-const PLUGIN_MANIFEST: &str = include_str!("../../../plugins/ahk/plugin.json");
+const PLUGIN_MANIFEST: &str = include_str!("../../../../plugins/ahk/plugin.json");
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

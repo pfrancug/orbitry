@@ -1,0 +1,16 @@
+# Pinned Ed25519 public key for update signature verification.
+#
+# This file is the default pinned-key location (inside the single
+# plugins/ registry area, next to registry.toml). It is embedded into
+# the server binary at build time (`include_str!`).
+#
+# Expected content: the raw 32-byte Ed25519 public key as 64 hex
+# characters on its own line. Comment lines (starting with `#`) and
+# blank lines are ignored.
+#
+# This file is currently EMPTY of key material (comments only), so
+# signature verification is NOT configured and updates keep the legacy
+# unsigned behavior: SHA-256 checksums downloaded from the same release
+# (see docs/update-signing.md). Once the one-time key ceremony is done,
+# put ONLY the public half here (hex, public material — safe to commit)
+# and the update flow becomes fail-closed on missing/invalid signatures.

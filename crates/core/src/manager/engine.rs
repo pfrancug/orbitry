@@ -140,7 +140,7 @@ impl ProcessManager {
                 }
                 let version = parse_requires(&script_path).unwrap_or(AhkVersion::V2);
                 let exe = resolve_interpreter(version).ok_or_else(|| {
-                    StartError::Message(crate::ahk::missing_version_message(version))
+                    StartError::Message(crate::plugins::ahk::missing_version_message(version))
                 })?;
                 SpawnTarget::Ahk { exe, script: script_path }
             }

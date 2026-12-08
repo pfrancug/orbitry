@@ -20,6 +20,9 @@ pub(crate) struct ConfigResponse {
     pub(crate) default_patterns: Vec<DefaultPattern>,
     pub(crate) bridge_status: BridgeStatus,
     pub(crate) ahk_status: AhkStatus,
+    /// Aggregated plugin statuses (single `plugins` registry payload).
+    /// Additive: the legacy `bridgeStatus`/`ahkStatus` fields above stay.
+    pub(crate) plugins: Vec<PluginStatus>,
     pub(crate) autostart: AutostartStatus,
     /// True when a LAN password hash is stored (hash itself is never sent).
     pub(crate) lan_password_set: bool,

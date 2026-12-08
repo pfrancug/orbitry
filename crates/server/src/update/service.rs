@@ -10,6 +10,7 @@ pub struct Inner {
     asset_url: Option<String>,
     asset_name: Option<String>,
     checksums_url: Option<String>,
+    signature_url: Option<String>,
 }
 
 impl UpdateService {
@@ -20,6 +21,7 @@ impl UpdateService {
                 asset_url: None,
                 asset_name: None,
                 checksums_url: None,
+                signature_url: None,
             })),
         }
     }
@@ -82,6 +84,10 @@ impl UpdateService {
                     .assets
                     .iter()
                     .find(|asset| asset.name == CHECKSUMS_NAME);
+                let signature = release
+                    .assets
+                    .iter()
+                    .find(|asset| asset.name == SIGNATURE_NAME);
 
                 inner.info.latest = Some(format!("v{latest}"));
                 inner.info.update_available = available;
@@ -110,10 +116,35 @@ impl UpdateService {
                                 .into(),
                         );
                     }
+                    // Fail closed when a pinned signing key is configured:
+                    // no signature asset means no installable update. With
+                    // no key pinned this stays the legacy unsigned mode
+                    // (SHA-256 from the same release only; see signing.rs).
+                    inner.signature_url =
+                        signature.map(|asset| asset.browser_download_url.clone());
+                    match pinned_update_pubkey() {
+                        Err(err) => {
+                            inner.asset_url = None;
+                            inner.info.update_available = false;
+                            inner.info.error =
+                                Some(format!("Update signing is misconfigured: {err}"));
+                        }
+                        Ok(Some(_)) if inner.info.update_available && inner.signature_url.is_none() => {
+                            inner.asset_url = None;
+                            inner.info.update_available = false;
+                            inner.info.error = Some(
+                                "A newer version is available, but the release is missing its \
+                                 signature. The update was not made available."
+                                    .into(),
+                            );
+                        }
+                        _ => {}
+                    }
                 } else {
                     inner.asset_url = None;
                     inner.asset_name = None;
                     inner.checksums_url = None;
+                    inner.signature_url = None;
                 }
                 Ok(inner.info.clone())
             }
@@ -124,6 +155,7 @@ impl UpdateService {
                 inner.asset_url = None;
                 inner.asset_name = None;
                 inner.checksums_url = None;
+                inner.signature_url = None;
                 Ok(inner.info.clone())
             }
             Err(err) => {
@@ -148,35 +180,53 @@ impl UpdateService {
             inner.info.error = None;
         }
 
-        let (mut asset_url, mut asset_name, mut checksums_url) = {
+        let (mut asset_url, mut asset_name, mut checksums_url, mut signature_url) = {
             let inner = self.lock();
             (
                 inner.asset_url.clone(),
                 inner.asset_name.clone(),
                 inner.checksums_url.clone(),
+                inner.signature_url.clone(),
             )
         };
 
         let result = async {
-            if asset_url.is_none() || asset_name.is_none() || checksums_url.is_none() {
+            // Fail closed on a misconfigured pin before any download.
+            if let Err(err) = pinned_update_pubkey() {
+                return Err(format!("Update signing is misconfigured: {err}"));
+            }
+            let signing_pinned = matches!(pinned_update_pubkey(), Ok(Some(_)));
+            if asset_url.is_none()
+                || asset_name.is_none()
+                || checksums_url.is_none()
+                || (signing_pinned && signature_url.is_none())
+            {
                 self.check().await?;
-                let (next_url, next_name, next_sums, missing) = {
+                let (next_url, next_name, next_sums, next_sig, missing) = {
                     let inner = self.lock();
                     (
                         inner.asset_url.clone(),
                         inner.asset_name.clone(),
                         inner.checksums_url.clone(),
+                        inner.signature_url.clone(),
                         inner.info.error.clone(),
                     )
                 };
                 asset_url = next_url;
                 asset_name = next_name;
                 checksums_url = next_sums;
+                signature_url = next_sig;
                 if asset_url.is_none() || asset_name.is_none() || checksums_url.is_none() {
                     return Err(missing.unwrap_or_else(|| {
                         "No update is available for this system.".into()
                     }));
                 }
+            }
+            if signing_pinned && signature_url.is_none() {
+                return Err(
+                    "The release is missing its update signature. The update was not installed."
+                        .into(),
+                );
             }
             self.set_phase(UpdatePhase::Downloading, Some(0), Some("Pobieranie nowej wersji…"));
             download_and_replace(
@@ -184,6 +234,7 @@ impl UpdateService {
                 asset_url.as_deref().unwrap(),
                 asset_name.as_deref().unwrap(),
                 checksums_url.as_deref().unwrap(),
+                signature_url.as_deref(),
                 port,
             )
             .await

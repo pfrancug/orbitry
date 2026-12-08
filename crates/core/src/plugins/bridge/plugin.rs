@@ -1,8 +1,8 @@
 use super::*;
 
-pub const PLUGIN_JS: &str = include_str!("../../../../plugins/config-bridge/index.mjs");
+pub const PLUGIN_JS: &str = include_str!("../../../../../plugins/config-bridge/index.mjs");
 
-pub const PLUGIN_PKG: &str = include_str!("../../../../plugins/config-bridge/package.json");
+pub const PLUGIN_PKG: &str = include_str!("../../../../../plugins/config-bridge/package.json");
 
 /// Pinned SHA-256 of the embedded plugin script (LF-normalized, see
 /// `sha256_hex`). Any change to `plugins/config-bridge/index.mjs` must

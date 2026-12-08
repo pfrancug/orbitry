@@ -7,8 +7,8 @@ this plugin owns all AutoHotkey-specific script recognition.
   Plugins), the declared script type (`.ahk`, kind `other`, source `ahk`),
   and its autostart eligibility.
 - `classifier.rs` — the classifier implementation. It is included into
-  `crates/core/src/ahk.rs` at build time (same embedding pattern as
-  `plugins/config-bridge/` in `crates/core/src/bridge.rs`) and, at scan
+  `crates/core/src/plugins/ahk.rs` at build time (same embedding pattern as
+  `plugins/config-bridge/` in `crates/core/src/plugins/bridge/plugin.rs`) and, at scan
   registration time, marks recognized `Other` scripts with the generic
   `autostartEligible` marker (`DetectedScript.autostart_eligible` in core).
   Core resolver and the UI mirror only read that marker; they contain no

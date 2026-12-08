@@ -29,6 +29,7 @@ tao = "0.34"
 tokio = { version = "1", features = ["macros", "net", "rt", "rt-multi-thread", "signal", "sync", "time"] }
 tray-icon = "0.21"
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json", "stream"] }
+ring = "0.17"
 sha2 = "0.10"
 notify-rust = "4"
 

@@ -1,8 +1,8 @@
 // AutoHotkey plugin classifier.
 //
 // This file is the plugin implementation and lives in `plugins/ahk/`; it is
-// included into `crates/core/src/ahk.rs` with `include!`, the same embedding
-// pattern the config-bridge plugin uses in `crates/core/src/bridge.rs`.
+// included into `crates/core/src/plugins/ahk.rs` with `include!`, the same embedding
+// pattern the config-bridge plugin uses in `crates/core/src/plugins/bridge/plugin.rs`.
 // Core knows nothing about AutoHotkey: at scan registration time this
 // classifier marks the scripts it recognizes with the generic
 // `autostart_eligible` marker on `DetectedScript`, and core plus the UI only

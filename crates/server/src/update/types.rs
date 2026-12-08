@@ -6,6 +6,9 @@ pub const USER_AGENT: &str = concat!("orbitry/", env!("CARGO_PKG_VERSION"));
 
 pub const CHECKSUMS_NAME: &str = "SHA256SUMS.txt";
 
+/// Raw Ed25519 signature over `SHA256SUMS.txt` (see `signing.rs`).
+pub const SIGNATURE_NAME: &str = "SHA256SUMS.txt.sig";
+
 pub const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(300);
 
 pub const API_TIMEOUT: Duration = Duration::from_secs(30);

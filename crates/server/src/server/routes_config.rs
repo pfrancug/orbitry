@@ -210,9 +210,23 @@ pub(crate) fn config_response(state: &AppState, mut config: Config) -> ConfigRes
     let lan_restart_required = config.lan_bind_enabled() != state.lan_bound;
     // Never send the hash to the client.
     config.lan_password_hash.clear();
+    // Aggregated registry payload first; the legacy per-plugin fields are
+    // derived from it so both shapes always agree (fallback: direct calls).
+    let plugins = plugins_status(&config);
+    let bridge_status = plugins
+        .iter()
+        .find(|entry| entry.id == "config-bridge")
+        .and_then(|entry| entry.bridge.clone())
+        .unwrap_or_else(|| bridge_status(&config));
+    let ahk_status = plugins
+        .iter()
+        .find(|entry| entry.id == "ahk")
+        .and_then(|entry| entry.ahk.clone())
+        .unwrap_or_else(|| ahk_status(&config));
     ConfigResponse {
-        bridge_status: bridge_status(&config),
-        ahk_status: ahk_status(&config),
+        bridge_status,
+        ahk_status,
+        plugins,
         default_patterns: orbitry_core::default_kind_patterns()
             .into_iter()
             .map(|(kind, pattern)| DefaultPattern { kind, pattern })

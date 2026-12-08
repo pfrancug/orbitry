@@ -5,11 +5,18 @@ pub async fn download_and_replace(
     asset_url: &str,
     asset_name: &str,
     checksums_url: &str,
+    signature_url: Option<&str>,
     port: u16,
 ) -> Result<(), String> {
     // Reject non-allowlisted hosts before any download starts.
     validate_download_url(asset_url)?;
     validate_download_url(checksums_url)?;
+    if let Some(url) = signature_url {
+        validate_download_url(url)?;
+    }
+    // Fail closed on a misconfigured pin before any download; `Some(key)`
+    // means the checksums must carry a valid signature (checked below).
+    let pinned = pinned_update_pubkey()?;
     let client = api_client(DOWNLOAD_TIMEOUT)?;
     let exe = current_exe()?;
     let dir = exe.parent().unwrap_or_else(|| Path::new("."));
@@ -19,11 +26,41 @@ pub async fn download_and_replace(
     // incrementally; the SHA-256 check below is unchanged.
     let actual = download_to_file(&client, asset_url, service, &tmp).await?;
     service.set_phase(UpdatePhase::Verifying, None, Some("Sprawdzanie SHA-256…"));
-    let checksums = match download_text(&client, checksums_url).await {
-        Ok(text) => text,
+    // Download the checksums as bytes: when a pinned key is configured the
+    // exact bytes are the signed message, so they must be verified before
+    // the checksum inside them is trusted.
+    let checksums_bytes = match download(&client, checksums_url).await {
+        Ok(bytes) => bytes,
         Err(err) => {
             let _ = fs::remove_file(&tmp);
             return Err(err);
+        }
+    };
+    if let Some(pubkey) = &pinned {
+        let Some(sig_url) = signature_url else {
+            let _ = fs::remove_file(&tmp);
+            return Err(
+                "The release is missing its update signature. The update was not installed."
+                    .into(),
+            );
+        };
+        let signature = match download(&client, sig_url).await {
+            Ok(bytes) => bytes,
+            Err(err) => {
+                let _ = fs::remove_file(&tmp);
+                return Err(err);
+            }
+        };
+        if let Err(err) = verify_checksums_signature(pubkey, &checksums_bytes, &signature) {
+            let _ = fs::remove_file(&tmp);
+            return Err(err);
+        }
+    }
+    let checksums = match String::from_utf8(checksums_bytes) {
+        Ok(text) => text,
+        Err(err) => {
+            let _ = fs::remove_file(&tmp);
+            return Err(format!("checksums file is not text: {err}"));
         }
     };
     let expected = match parse_checksum(&checksums, asset_name) {
@@ -158,11 +195,6 @@ pub async fn download(client: &reqwest::Client, url: &str) -> Result<Vec<u8>, St
         bytes.extend_from_slice(&chunk);
     }
     Ok(bytes)
-}
-
-pub async fn download_text(client: &reqwest::Client, url: &str) -> Result<String, String> {
-    let bytes = download(client, url).await?;
-    String::from_utf8(bytes).map_err(|err| format!("checksums file is not text: {err}"))
 }
 
 pub fn parse_checksum(text: &str, asset: &str) -> Option<String> {

@@ -153,6 +153,15 @@ jobs:
           ls -l dist
           cat dist/SHA256SUMS.txt
 
+      # Optional until the one-time key ceremony (docs/update-signing.md):
+      # with the ORBITRY_UPDATE_SIGNING_KEY_PEM secret set this produces a
+      # verified SHA256SUMS.txt.sig; without it the release stays unsigned
+      # (legacy mode) and the step succeeds with a notice.
+      - name: Sign checksums
+        env:
+          ORBITRY_UPDATE_SIGNING_KEY_PEM: ${{ secrets.ORBITRY_UPDATE_SIGNING_KEY_PEM }}
+        run: python3 scripts/sign-checksums.py dist/SHA256SUMS.txt
+
       - name: Release notes from CHANGELOG
         id: notes
         shell: bash

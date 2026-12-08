@@ -1,0 +1,42 @@
+# Orbitry plugin registry — the ONE indexed registry for built-in plugins.
+#
+# Consumed by `crates/core/src/plugins/mod.rs`, which embeds this file at
+# build time (`include_str!`) and drives the aggregated plugin status
+# payload (`PluginsStatus`) from it, in registry order. Per-plugin
+# implementation files stay next to their declaration under `plugins/`
+# (e.g. `plugins/ahk/classifier.rs`, `plugins/config-bridge/index.mjs`);
+# this file is the single registry index, not a second manifest copy.
+#
+# Runtime semantics are unchanged by the registry: it only describes the
+# plugins that already exist. Toggles stay in the user config
+# (`configBridge`, `ahkPlugin` — see `configKey`), the embedded
+# config-bridge script stays hash-verified, and Orbitry works fully when
+# a plugin (or Node) is missing. Adding a plugin here without a matching
+# arm in `plugins_status()` yields no status entry.
+#
+# Fields:
+# - id: stable plugin id used by the aggregated payload.
+# - uiId: Settings plugin-card id (`data-plugin`), kept for the UI.
+# - labelKey: i18n key for the plugin name in the dashboard.
+# - kind: `external-node` (separate Node process) or `native` (in-process).
+# - configKey: the `Config` field that toggles this plugin.
+# - windowsOnly: plugin can only be available on Windows.
+# - directory: the plugin's folder under `plugins/` (repo root).
+
+[[plugin]]
+id = "config-bridge"
+uiId = "nodejs"
+labelKey = "settings.plugin.node"
+kind = "external-node"
+configKey = "configBridge"
+windowsOnly = false
+directory = "config-bridge"
+
+[[plugin]]
+id = "ahk"
+uiId = "ahk"
+labelKey = "settings.plugin.ahk"
+kind = "native"
+configKey = "ahkPlugin"
+windowsOnly = true
+directory = "ahk"

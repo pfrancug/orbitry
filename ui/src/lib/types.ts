@@ -199,6 +199,28 @@ export type OpenInTargets = {
 
 export type OpenInKind = "terminal" | "vscode" | "cursor" | "explorer";
 
+/**
+ * Aggregated registry entry from the single `plugins` payload
+ * (`plugins/registry.toml`, consumed by core `plugins/`). The nested
+ * `bridge`/`ahk` objects keep the legacy shapes; older servers omit
+ * `plugins` entirely and the UI falls back to `bridgeStatus`/`ahkStatus`.
+ */
+export type PluginStatus = {
+  id: string;
+  uiId?: string;
+  labelKey?: string;
+  kind: string;
+  configKey?: string;
+  windowsOnly?: boolean;
+  directory?: string;
+  enabled: boolean;
+  available: boolean;
+  state: string;
+  label: string;
+  bridge?: BridgeStatus;
+  ahk?: AhkStatus;
+};
+
 export type AppConfig = {
   roots: string[];
   scriptPatterns: ScriptPattern[];
@@ -235,6 +257,8 @@ export type AppConfig = {
   lanRestartRequired?: boolean;
   bridgeStatus?: BridgeStatus;
   ahkStatus?: AhkStatus;
+  /** Aggregated plugin registry payload (additive; legacy fields above stay). */
+  plugins?: PluginStatus[];
   autostart?: AutostartStatus;
 };
 

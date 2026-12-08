@@ -14,6 +14,7 @@ use axum::routing::{get, post};
 use axum::Router;
 use orbitry_core::{
     ahk_status, apply_port_overrides, attach_run_warnings, autostart_status, bridge_status,
+    plugins_status,
     clamp_log_limit_mb, config_fingerprint, diff_groups,
     evaluate_warnings, export_cache, group_projects, load_config, paths_equal,
     empty_models_inventory, load_models_cache, load_scan_cache, models_cache_path, now_ms,
@@ -22,6 +23,7 @@ use orbitry_core::{
     scan_cache_path, scan_models_with_sink, scan_with_progress, set_autostart_enabled,
     static_compose_projects, validate_compose_service,
     AhkStatus, AppAutostartReport, AutostartApp, AutostartEntryResolution, AutostartStatus,
+    PluginStatus,
     BridgeStatus, ComposeAction, ComposeProject, Config, ConfigBridgeMode,
     CoreError, CoreResult, ListeningSnapshot, strip_absolute_paths,
     MetricsHub, MetricsSnapshot, ModelsInventory, ModelsScanState, OpenInTargets, PortOverride,

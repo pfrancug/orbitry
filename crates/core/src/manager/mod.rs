@@ -22,7 +22,7 @@ use crate::logs::{
     FinishedLog, DEFAULT_LOG_LIMIT_MB,
 };
 use crate::metrics::{pid_still_same, process_start_time, RunPidIndex};
-use crate::ahk::{parse_requires, resolve_interpreter, AhkVersion};
+use crate::plugins::ahk::{parse_requires, resolve_interpreter, AhkVersion};
 use crate::ports::{apply_port_overrides, detect_expected_ports, ports_from_log, ListeningSnapshot};
 use crate::scripts::ScriptSource;
 #[cfg(windows)]

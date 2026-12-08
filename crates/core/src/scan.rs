@@ -12,7 +12,7 @@ use crate::ai::detect_ai_dependencies;
 use crate::databases::{detect_databases, DatabaseInfo};
 use crate::git::{detect_git, GitInfo};
 use crate::ports::{apply_port_overrides, detect_static_ports, PortInfo};
-use crate::ahk::{ahk_active, apply_autostart_markers, detect_ahk_scripts, dir_has_ahk};
+use crate::plugins::ahk::{ahk_active, apply_autostart_markers, detect_ahk_scripts, dir_has_ahk};
 use crate::scripts::{detect_scripts, guess_js_framework, DetectedScript};
 use crate::swift::{self, is_swift_project};
 
@@ -294,7 +294,7 @@ where
     F: FnMut(&ScanProgress),
 {
     crate::git::clear_git_cache();
-    let _bridge = crate::bridge::begin(config);
+    let _bridge = crate::plugins::bridge::begin(config);
     let mut reporter = ScanProgressReporter::new(sink);
     reporter.emit(true);
 

@@ -29,6 +29,7 @@ const SERVER_KEYS: &[&str] = &[
     "defaultPatterns",
     "bridgeStatus",
     "ahkStatus",
+    "plugins",
     "autostart",
     "lanPasswordSet",
     "lanUrls",

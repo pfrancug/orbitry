@@ -16,12 +16,14 @@ use crate::instance;
 use crate::shutdown::Shutdown;
 
 mod types;
+mod signing;
 mod service;
 mod release;
 mod download;
 mod replace;
 
 pub use types::*;
+pub use signing::*;
 pub use service::*;
 pub use release::*;
 pub use download::*;

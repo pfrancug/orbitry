@@ -19,6 +19,7 @@
   "logLimitMb",
   "modelsIncludeDocs",
   "openIn",
+  "plugins",
   "portOverrides",
   "roots",
   "scriptPatterns"

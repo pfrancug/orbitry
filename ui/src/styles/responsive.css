@@ -1,0 +1,65 @@
+@media (max-width: 900px) {
+  .app-shell { --panel-width: min(440px, 86vw); }
+}
+@media (max-width: 1100px) {
+  .kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .btn-label { display: none; }
+}
+
+
+@media (max-width: 720px) {
+  .page-head, .chrome { padding-left: 12px; padding-right: 12px; }
+  .list-pane { padding: 16px 14px 32px; }
+  .page-head { flex-direction: column; align-items: stretch; }
+  .search { min-width: 0; width: 100%; }
+  .app-main { padding-left: 0; }
+  .project-row { grid-template-columns: 16px minmax(0, 1fr); }
+  .project-meta { grid-column: 2; }
+  .root-form { grid-template-columns: 1fr; }
+  .row-actions { flex-wrap: wrap; }
+}
+@media (max-width: 720px) {
+  .root-form { grid-template-columns: minmax(0, 1fr); }
+}
+@media (max-width: 720px) {
+  .scan-pill { display: none; }
+  .notice-layer { padding-left: 12px; padding-right: 12px; }
+}
+@media (max-width: 900px) {
+  .resource-grid { grid-template-columns: 1fr; }
+  .app-row .res-cell { display: none; }
+}
+@media (max-width: 900px) {
+  .app-list { display: block; padding: 0; }
+  .app-row {
+    display: grid;
+    grid-template-columns: var(--app-role-col) minmax(0, 1fr);
+    grid-template-areas:
+      "role main"
+      "role ports"
+      "role actions";
+    padding: 8px 10px;
+    gap: 4px 8px;
+  }
+  .app-row > .role { grid-area: role; grid-row: auto; grid-column: auto; }
+  .app-row .app-main { grid-area: main; grid-row: auto; grid-column: auto; }
+  .app-row .port-cell { grid-area: ports; grid-row: auto; grid-column: auto; }
+  .app-row .app-actions { grid-area: actions; grid-row: auto; grid-column: auto; justify-self: start; }
+  .app-row .app-status { display: none; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .reveal,
+  .reveal-inner,
+  .chevron,
+  .alert-pill .chevron,
+  .warning-group-toggle .chevron,
+  .app-shell,
+  .sidebar,
+  .sidebar-brand-copy,
+  .nav-label,
+  .sidebar-toggle-label,
+  .nav-badge,
+  .nav-dot {
+    transition: none;
+  }
+}

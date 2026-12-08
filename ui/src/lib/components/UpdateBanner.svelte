@@ -53,7 +53,7 @@
     width: 100%;
     padding: 0.8rem 0.9rem;
     border: 1px solid color-mix(in srgb, var(--accent) 40%, transparent);
-    border-radius: 14px;
+    border-radius: var(--radius-lg);
     background: color-mix(in srgb, var(--sidebar) 88%, #000);
     box-shadow: var(--shadow);
     pointer-events: auto;
@@ -62,11 +62,11 @@
     border-color: color-mix(in srgb, var(--danger) 45%, transparent);
   }
   .copy { min-width: 0; }
-  p { margin: 0; font-size: 12px; }
+  p { margin: 0; font-size: var(--font-size-sm); }
   a {
     display: inline-block;
     margin-top: 0.3rem;
-    font-size: 0.78rem;
+    font-size: var(--font-size-xs);
     color: var(--accent);
     text-underline-offset: 0.15em;
   }
@@ -83,7 +83,7 @@
     border: 0;
     background: transparent;
     color: var(--muted);
-    font-size: 16px;
+    font-size: var(--font-size-title);
     line-height: 1;
     cursor: pointer;
   }

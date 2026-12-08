@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { tick } from "svelte";
   import { page } from "$app/state";
   import { goto } from "$app/navigation";
   import LogViewer from "$lib/components/LogViewer.svelte";
@@ -6,6 +7,7 @@
   import { findPart, groupNameFor, partTitle } from "$lib/format";
   import { i18n, t } from "$lib/i18n.svelte";
   import { closeLogTab, logTabRuns, openRun, pinLogTab, runState } from "$lib/runs.svelte";
+  import { nextTabIndex } from "$lib/tabKeyboard";
 
   const locale = $derived(i18n.locale);
   const requested = $derived(page.url.searchParams.get("run"));
@@ -38,6 +40,22 @@
     } else {
       void goto("/logs", { replaceState: true, keepFocus: true, noScroll: true });
     }
+  }
+
+  function onTabListKeyDown(event: KeyboardEvent) {
+    const next = nextTabIndex(
+      event.key,
+      tabs.findIndex((run) => run.id === activeId),
+      tabs.length,
+    );
+    if (next < 0) return;
+    event.preventDefault();
+    const run = tabs[next];
+    if (!run) return;
+    choose(run.id);
+    void tick().then(() => {
+      document.getElementById(`log-tab-${run.id}`)?.focus();
+    });
   }
 
   function label(runId: string): string {
@@ -74,6 +92,8 @@
       {#each tabs as run (run.id)}
         <div class="log-tab-wrap" class:active={run.id === activeId} class:running={run.status === "running"}>
           <button
+            id={`log-tab-${run.id}`}
+            tabindex={run.id === activeId ? 0 : -1}
             class="log-tab"
             class:active={run.id === activeId}
             class:running={run.status === "running"}
@@ -81,6 +101,7 @@
             role="tab"
             aria-selected={run.id === activeId}
             title={groupNameFor(run.partId, dash.groups)}
+            onkeydown={onTabListKeyDown}
             onclick={() => choose(run.id)}
           >
             {#if run.status === "running"}<span class="pulse" aria-hidden="true"></span>{/if}
@@ -122,7 +143,7 @@
     border: 0;
     background: transparent;
     color: var(--muted);
-    font-size: 14px;
+    font-size: var(--font-size);
     line-height: 1;
     cursor: pointer;
   }

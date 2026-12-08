@@ -8,7 +8,7 @@
   "author": "Piotr Francug",
   "scripts": {
     "dev": "vite dev",
-    "build": "node scripts/check-config-fixture.mjs && vite build",
+    "build": "node scripts/check-i18n-parity.mjs && node scripts/check-config-fixture.mjs && vite build",
     "preview": "vite preview --port 4281 --strictPort",
     "check:config-fixture": "node scripts/check-config-fixture.mjs"
   },

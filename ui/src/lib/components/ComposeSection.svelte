@@ -100,7 +100,7 @@
     margin: 0 10px 12px;
     padding: 10px 12px 12px;
     border: 1px solid var(--line);
-    border-radius: 12px;
+    border-radius: var(--radius-lg);
     background: color-mix(in srgb, var(--card) 80%, transparent);
   }
   .compose-head {
@@ -110,8 +110,8 @@
     gap: 12px;
     flex-wrap: wrap;
   }
-  h3 { margin: 0; font-size: 13px; font-weight: 650; }
-  .muted { color: var(--muted); font-size: 12px; margin: 2px 0 0; }
+  h3 { margin: 0; font-size: var(--font-size); font-weight: 650; }
+  .muted { color: var(--muted); font-size: var(--font-size-sm); margin: 2px 0 0; }
   .compose-actions { display: flex; flex-wrap: wrap; gap: 6px; }
   .service-list {
     list-style: none;
@@ -125,7 +125,7 @@
     grid-template-columns: minmax(6rem, 1fr) max-content minmax(0, 1.2fr);
     gap: 8px;
     align-items: baseline;
-    font-size: 12px;
+    font-size: var(--font-size-sm);
   }
   .svc-name { font-weight: 600; }
   .ports { text-align: right; overflow-wrap: anywhere; }
@@ -135,9 +135,9 @@
     overflow: auto;
     overscroll-behavior: contain;
     padding: 8px 10px;
-    border-radius: 8px;
+    border-radius: var(--radius-lg);
     background: rgba(0, 0, 0, 0.25);
-    font-size: 11px;
+    font-size: var(--font-size-xs);
     white-space: pre-wrap;
     word-break: break-word;
   }

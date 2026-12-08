@@ -67,7 +67,7 @@
     display: flex;
     gap: 6px;
     align-items: baseline;
-    font-size: 12px;
+    font-size: var(--font-size-sm);
     line-height: 1.35;
     min-width: 0;
     overflow: hidden;
@@ -76,11 +76,11 @@
   }
   .kind {
     color: var(--muted);
-    font-size: 11px;
+    font-size: var(--font-size-xs);
     flex: none;
   }
   :global(.hover-popover-layer) strong {
     display: block;
-    font-size: 12px;
+    font-size: var(--font-size-sm);
   }
 </style>

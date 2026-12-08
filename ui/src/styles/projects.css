@@ -1,0 +1,260 @@
+.project-list { display: flex; flex-direction: column; gap: 6px; }
+
+.project {
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  overflow: hidden;
+}
+/* Open cards must not clip the expanded app/script list or menus. */
+.project.open,
+.project:hover,
+.project:focus-within {
+  overflow: visible;
+  z-index: 5;
+}
+
+.project.live { border-color: rgba(52, 211, 153, 0.28); }
+.project.skeleton {
+  min-height: 36px;
+  background: linear-gradient(90deg, rgba(255,255,255,0.03), rgba(255,255,255,0.08), rgba(255,255,255,0.03));
+  background-size: 200% 100%;
+  animation: shimmer 1.2s ease infinite;
+}
+
+.project-row {
+  width: 100%;
+  border: 0;
+  background: transparent;
+  text-align: left;
+  color: inherit;
+}
+
+.project-row {
+  display: grid;
+  grid-template-columns: 16px minmax(0, 1fr) auto;
+  gap: 10px;
+  align-items: center;
+  min-height: 36px;
+  padding: 6px 10px;
+}
+
+.project-row:hover, .app-main:hover { background: rgba(255, 255, 255, 0.03); }
+
+.project-id { min-width: 0; }
+.project-id h2, .app-name strong, .panel-head h2 {
+  margin: 0;
+  font-family: var(--display);
+  font-weight: 600;
+  letter-spacing: -0.02em;
+  font-size: var(--font-size);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.path { margin: 2px 0 0; font-size: var(--font-size-xs); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+.project-meta, .panel-meta {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  font-size: var(--font-size-sm);
+}
+
+.chevron {
+  width: 16px;
+  height: 16px;
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  justify-self: center;
+  border: 0;
+  transform: rotate(0deg);
+  transform-origin: 50% 50%;
+  transition: transform 180ms ease;
+  color: var(--muted);
+}
+.chevron::before {
+  content: "";
+  width: 6px;
+  height: 6px;
+  border-right: 1.5px solid currentColor;
+  border-bottom: 1.5px solid currentColor;
+  transform: rotate(-45deg);
+}
+.chevron.open { transform: rotate(90deg); }
+
+.reveal {
+  display: grid;
+  grid-template-rows: 0fr;
+  opacity: 0;
+  transition: grid-template-rows 200ms ease, opacity 160ms ease;
+}
+.reveal.open {
+  grid-template-rows: 1fr;
+  opacity: 1;
+}
+.reveal-inner {
+  /* Clip only while collapsed so the 0fr→1fr height animation stays smooth. */
+  overflow: hidden;
+  min-height: 0;
+  visibility: hidden;
+  transition: visibility 0s linear 200ms;
+}
+.reveal.open > .reveal-inner {
+  /* Once open, let the row grow and show menus/lists past the card edge. */
+  overflow: visible;
+  visibility: visible;
+  transition: visibility 0s linear 0ms;
+}
+
+.app-list {
+  border-top: 1px solid var(--line);
+  display: grid;
+  grid-template-columns: var(--app-role-col) minmax(10rem, 1.5fr) minmax(8rem, 1fr) auto minmax(7rem, max-content);
+  column-gap: 12px;
+  padding: 0 10px 6px 10px;
+}
+
+.app-row {
+  display: grid;
+  grid-template-columns: subgrid;
+  grid-column: 1 / -1;
+  align-items: center;
+  column-gap: inherit;
+  padding: 6px 0;
+  border-top: 1px solid rgba(255, 255, 255, 0.04);
+}
+
+.app-row:first-child { border-top: 0; }
+.app-row.selected { background: rgba(138, 164, 255, 0.08); }
+.app-row.live { box-shadow: inset 2px 0 0 var(--ok); }
+
+.app-row > .role {
+  grid-column: 1;
+  justify-self: center;
+}
+.app-main { grid-column: 2; }
+.port-cell { grid-column: 3; }
+.app-status {
+  grid-column: 4;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  min-width: 0;
+}
+.app-status:empty { display: none; padding: 0; }
+
+.app-main {
+  width: 100%;
+  border: 0;
+  background: transparent;
+  text-align: left;
+  color: inherit;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 28px;
+  padding: 0 4px;
+  min-width: 0;
+}
+
+.app-id { min-width: 0; }
+.app-name { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.app-name strong {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+.framework-tag { font-size: var(--font-size-xs); }
+
+.app-actions {
+  grid-column: 5;
+  justify-self: end;
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 6px;
+  flex-wrap: wrap;
+  padding: 4px 0;
+  min-width: 0;
+}
+
+.port-cell {
+  font-variant-numeric: tabular-nums;
+  font-size: var(--font-size-sm);
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  min-width: 0;
+}
+
+.status-dot, .dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  flex: none;
+  background: rgba(255, 255, 255, 0.2);
+  box-shadow: 0 0 0 3px rgba(255, 255, 255, 0.04);
+}
+
+.status-dot.on, .dot.clean { background: var(--ok); }
+.status-dot.fail, .dot.fail { background: var(--danger); }
+.dot.dirty { background: var(--warn); }
+
+.run-count {
+  font-size: var(--font-size-xs);
+  color: var(--ok);
+  font-variant-numeric: tabular-nums;
+}
+
+.title-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.badge, .chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  border-radius: var(--radius-pill);
+  padding: 3px 8px;
+  font-size: var(--font-size-xs);
+  letter-spacing: 0.02em;
+  border: 1px solid var(--line);
+  background: rgba(255, 255, 255, 0.04);
+}
+
+.badge.framework { text-transform: lowercase; color: var(--accent-2); border-color: rgba(196, 181, 253, 0.28); }
+.badge.quiet, .chip.quiet { color: var(--muted); }
+
+.chip em {
+  font-style: normal;
+  font-weight: 700;
+  text-transform: uppercase;
+  font-size: var(--font-size-xs);
+  letter-spacing: 0.08em;
+}
+
+.scope-fe, .role-fe { color: var(--fe); border-color: rgba(125, 211, 252, 0.28); }
+.scope-be, .role-be { color: var(--be); border-color: rgba(252, 211, 77, 0.28); }
+.scope-shared, .role-shared { color: var(--shared); border-color: rgba(216, 180, 254, 0.28); }
+
+.role { text-transform: uppercase; font-weight: 700; letter-spacing: 0.06em; font-size: var(--font-size-xs); justify-content: center; }
+.role-root { color: var(--accent); border-color: rgba(138, 164, 255, 0.3); }
+.role-lib { color: var(--role-lib); border-color: rgba(165, 180, 252, 0.28); }
+
+.git { display: inline-flex; align-items: center; gap: 6px; }
+.build.ok { color: var(--build-ok-text); }
+.warn-inline { color: var(--warn); font-size: var(--font-size-xs); }
+.deps-flag {
+  color: var(--warn);
+  font-size: var(--font-size-xs);
+  font-weight: 650;
+}

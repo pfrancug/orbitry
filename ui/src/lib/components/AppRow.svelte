@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { tick, untrack } from "svelte";
   import { dash, partMarker, startBlockReason, startWarnReason, visibleWarnings } from "$lib/dashboard.svelte";
   import { allScripts, displayPorts, isJsLike, partDatabases, partTitle, primaryScript, roleLabel, scriptEachKey, scriptLabel, scriptSourceDiffers, warningsForPart } from "$lib/format";
   import { i18n, t } from "$lib/i18n.svelte";
@@ -46,8 +47,92 @@
   });
   let menuOpen = $state(false);
   let menuRoot = $state<HTMLDivElement | undefined>(undefined);
+  let menuEl = $state<HTMLDivElement | undefined>(undefined);
   let caretBtn = $state<HTMLButtonElement | undefined>(undefined);
+  let activeIndex = $state(0);
+  let focusLastOnOpen = $state(false);
   let menuPos = $state({ top: 0, left: 0, maxHeight: undefined as number | undefined });
+
+  function scriptEnabled(index: number): boolean {
+    const script = scripts[index];
+    if (!script) return false;
+    if (isPending(part.id, script.name)) return false;
+    const run = runningFor(part.id, script.name);
+    if (run) return true;
+    return !startBlockReason(part.id, script.name);
+  }
+
+  function enabledIndices(): number[] {
+    return scripts.map((_, index) => index).filter((index) => scriptEnabled(index));
+  }
+
+  function menuButtons(): HTMLButtonElement[] {
+    return menuEl
+      ? [...menuEl.querySelectorAll<HTMLButtonElement>("button:not(:disabled)")]
+      : [];
+  }
+
+  function focusMenuItem(index: number) {
+    activeIndex = index;
+    const pos = enabledIndices().indexOf(index);
+    menuButtons()[pos]?.focus();
+  }
+
+  function moveMenuFocus(delta: number) {
+    const enabled = enabledIndices();
+    if (!enabled.length) return;
+    const pos = menuButtons().indexOf(document.activeElement as HTMLButtonElement);
+    const cur = pos >= 0 ? pos : enabled.indexOf(activeIndex);
+    const next = ((cur < 0 ? 0 : cur) + delta + enabled.length) % enabled.length;
+    focusMenuItem(enabled[next]);
+  }
+
+  function openMenu(last = false) {
+    focusLastOnOpen = last;
+    menuOpen = true;
+    queueMicrotask(placeMenu);
+  }
+
+  function closeMenu(refocus = false) {
+    menuOpen = false;
+    if (refocus) caretBtn?.focus();
+  }
+
+  function onCaretKeyDown(event: KeyboardEvent) {
+    if (event.key === "ArrowDown") {
+      event.preventDefault();
+      openMenu(false);
+    } else if (event.key === "ArrowUp") {
+      event.preventDefault();
+      openMenu(true);
+    }
+  }
+
+  function onMenuKeyDown(event: KeyboardEvent) {
+    const enabled = enabledIndices();
+    if (event.key === "ArrowDown") {
+      event.preventDefault();
+      moveMenuFocus(1);
+    } else if (event.key === "ArrowUp") {
+      event.preventDefault();
+      moveMenuFocus(-1);
+    } else if (event.key === "Home") {
+      event.preventDefault();
+      if (enabled[0] != null) focusMenuItem(enabled[0]);
+    } else if (event.key === "End") {
+      event.preventDefault();
+      if (enabled.length) focusMenuItem(enabled[enabled.length - 1]);
+    } else if (event.key === "Escape") {
+      event.preventDefault();
+      event.stopPropagation();
+      closeMenu(true);
+    } else if (event.key === "Tab") {
+      if (!enabled.length) return;
+      event.preventDefault();
+      moveMenuFocus(event.shiftKey ? -1 : 1);
+    }
+    // Enter / Space use the native button activation (click) path.
+  }
 
   function placeMenu() {
     if (!caretBtn) return;
@@ -85,10 +170,10 @@
     const onPointer = (event: PointerEvent) => {
       const target = event.target as Node;
       if (menuRoot?.contains(target) || caretBtn?.contains(target)) return;
-      menuOpen = false;
+      closeMenu(false);
     };
     const onKey = (event: KeyboardEvent) => {
-      if (event.key === "Escape") menuOpen = false;
+      if (event.key === "Escape") closeMenu(true);
     };
     const onReposition = () => placeMenu();
     document.addEventListener("pointerdown", onPointer);
@@ -101,6 +186,21 @@
       window.removeEventListener("resize", onReposition);
       window.removeEventListener("scroll", onReposition, true);
     };
+  });
+
+  $effect(() => {
+    if (!menuOpen) return;
+    // Untracked: data refreshes while the menu is open must not reset focus.
+    const target = untrack(() => {
+      const enabled = enabledIndices();
+      if (!enabled.length) return null;
+      return focusLastOnOpen ? enabled[enabled.length - 1] : enabled[0];
+    });
+    if (target == null) return;
+    activeIndex = target;
+    void tick().then(() => {
+      if (menuOpen) untrack(() => focusMenuItem(target));
+    });
   });
 </script>
 
@@ -200,35 +300,39 @@
             aria-expanded={menuOpen}
             title={t("script.more")}
             aria-label={t("script.more")}
+            onkeydown={onCaretKeyDown}
             onclick={(event) => {
               event.stopPropagation();
-              menuOpen = !menuOpen;
-              if (!menuOpen) return;
-              queueMicrotask(placeMenu);
+              if (menuOpen) closeMenu(false);
+              else openMenu(false);
             }}
           >
             <span class="caret" aria-hidden="true"></span>
           </button>
           {#if menuOpen}
             <div
+              bind:this={menuEl}
               class="script-menu"
               role="menu"
               style={`top:${menuPos.top}px;left:${menuPos.left}px${menuPos.maxHeight !== undefined ? `;max-height:${menuPos.maxHeight}px` : ""}`}
             >
-              {#each scripts as script (scriptEachKey(script))}
+              {#each scripts as script, index (scriptEachKey(script))}
                 {@const itemRun = runningFor(part.id, script.name)}
                 {@const itemPending = isPending(part.id, script.name)}
                 {@const itemBlocked = !itemRun ? startBlockReason(part.id, script.name) : null}
+                {@const itemDisabled = itemPending || Boolean(itemBlocked)}
                 <span class="script-tip" title={itemBlocked ?? script.command}>
                   <button
                     type="button"
                     role="menuitem"
                     class:running={Boolean(itemRun)}
-                    disabled={itemPending || Boolean(itemBlocked)}
+                    disabled={itemDisabled}
+                    tabindex={itemDisabled ? -1 : index === activeIndex ? 0 : -1}
                     title={itemBlocked ?? script.command}
+                    onkeydown={onMenuKeyDown}
                     onclick={(event) => {
                       event.stopPropagation();
-                      menuOpen = false;
+                      closeMenu(true);
                       toggleScript(part.id, script.name, dash.groups);
                     }}
                   >
@@ -318,8 +422,8 @@
     max-width: 18rem;
     padding: 4px;
     border: 1px solid var(--line-strong);
-    border-radius: 10px;
-    background: rgba(16, 16, 22, 0.98);
+    border-radius: var(--radius-lg);
+    background: var(--surface-menu);
     box-shadow: var(--shadow);
     display: flex;
     flex-direction: column;
@@ -337,11 +441,11 @@
     margin: 0;
     padding: 7px 10px;
     border: 0;
-    border-radius: 8px;
+    border-radius: var(--radius-lg);
     background: transparent;
     color: var(--text);
     font: inherit;
-    font-size: 13px;
+    font-size: var(--font-size);
     text-align: left;
     cursor: pointer;
   }
@@ -355,10 +459,10 @@
   .script-menu em {
     font-style: normal;
     color: var(--muted);
-    font-size: 11px;
+    font-size: var(--font-size-xs);
   }
   .script-menu em.blocked {
-    color: #f0ab8e;
+    color: var(--blocked-text);
     max-width: 11rem;
     overflow: hidden;
     text-overflow: ellipsis;

@@ -48,33 +48,33 @@
   }
   .meter-label {
     color: var(--muted);
-    font-size: 11px;
+    font-size: var(--font-size-xs);
     font-weight: 700;
     letter-spacing: 0.02em;
     text-transform: uppercase;
   }
   .meter-value {
-    font-size: 16px;
+    font-size: var(--font-size-title);
     font-variant-numeric: tabular-nums;
     font-weight: 600;
   }
   .meter-track {
     height: 8px;
     margin-top: 0.5rem;
-    border-radius: 999px;
+    border-radius: var(--radius-pill);
     background: rgba(255, 255, 255, 0.06);
     overflow: hidden;
   }
   .meter-bar {
     height: 100%;
-    border-radius: 999px;
+    border-radius: var(--radius-pill);
   }
   .meter-spark { margin-top: 0.45rem; }
   .meter-sub {
     display: block;
     margin-top: 0.15rem;
     color: var(--muted);
-    font-size: 11px;
+    font-size: var(--font-size-xs);
     font-variant-numeric: tabular-nums;
   }
 </style>

@@ -30,7 +30,7 @@
     display: inline-flex;
     align-items: center;
     gap: 0.45rem;
-    font-size: 0.72rem;
+    font-size: var(--font-size-xs);
     font-variant-numeric: tabular-nums;
     color: var(--text);
     white-space: nowrap;
@@ -45,16 +45,16 @@
     font-style: normal;
     color: var(--muted);
     font-weight: 600;
-    font-size: 0.64rem;
+    font-size: var(--font-size-xs);
   }
   .res-item.cpu i {
     display: inline-block;
     width: 0;
     max-width: 2.2rem;
     height: 3px;
-    border-radius: 99px;
-    background: #818cf8;
+    border-radius: var(--radius-pill);
+    background: var(--cpu-bar);
     margin-right: 0.15rem;
   }
-  .compact { font-size: 0.68rem; }
+  .compact { font-size: var(--font-size-xs); }
 </style>

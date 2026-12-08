@@ -80,7 +80,7 @@
   }
   .login-mark {
     color: var(--accent);
-    font-size: 1.1rem;
+    font-size: var(--font-size);
   }
   .login-brand h1 {
     margin: 0;

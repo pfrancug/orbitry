@@ -1,0 +1,68 @@
+.grid-table {
+  --cols: minmax(10rem, 1.35fr) 6.75rem 5.5rem minmax(8rem, 1.4fr);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--card);
+  overflow: hidden;
+}
+.grid-head,
+.grid-row {
+  display: grid;
+  grid-template-columns: var(--cols);
+  column-gap: 12px;
+  align-items: center;
+  padding: 0 12px;
+  min-width: 0;
+}
+.grid-head {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  min-height: 34px;
+  border-bottom: 1px solid var(--line);
+  background: color-mix(in srgb, var(--card) 94%, #000);
+  color: var(--muted);
+  font-size: var(--font-size-xs);
+  font-weight: 650;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+.grid-row {
+  min-height: 34px;
+  border-top: 1px solid rgba(255, 255, 255, 0.04);
+}
+.grid-head + .grid-row { border-top: 0; }
+.cell {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.num {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.sort-btn {
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-size: var(--font-size-xs);
+  font-weight: 650;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  cursor: pointer;
+}
+.sort-btn.num { width: 100%; text-align: right; }
+.sort-btn:hover,
+.sort-btn.active { color: var(--text); }
+@media (max-width: 900px) {
+  .grid-table { --cols: minmax(8rem, 1.2fr) 5.5rem minmax(6rem, 1fr) !important; }
+  .grid-table[data-hide-col="3"] .grid-head > :nth-child(3),
+  .grid-table[data-hide-col="3"] .grid-row > :nth-child(3) { display: none; }
+  .grid-table[data-hide-col="4"] .grid-head > :nth-child(4),
+  .grid-table[data-hide-col="4"] .grid-row > :nth-child(4) { display: none; }
+}

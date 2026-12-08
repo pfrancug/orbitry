@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onDestroy, onMount } from "svelte";
+  import { onDestroy, onMount, tick } from "svelte";
   import {
     appAutostartEnabled,
     appAutostartScript,
@@ -14,14 +14,11 @@
   import {
     allScripts,
     anyOpenInEnabled,
-    databaseEngineLabel,
-    databaseSourceLabel,
     defaultAutostartScript,
     desktopOs,
     displayPorts,
     formatUptime,
     healthLabel,
-    installCommand,
     isJsLike,
     openInEnabled,
     partDatabases,
@@ -47,7 +44,6 @@
     runningFor,
     runState,
     selectPart,
-    startInstall,
     startScript,
     stopScript,
   } from "$lib/runs.svelte";
@@ -56,6 +52,9 @@
   import PortChips from "./PortChips.svelte";
   import LogViewer from "./LogViewer.svelte";
   import WarningList from "./WarningList.svelte";
+  import DepsInstall from "./DepsInstall.svelte";
+  import DatabaseList from "./DatabaseList.svelte";
+  import { nextTabIndex } from "$lib/tabKeyboard";
   import { tools } from "$lib/tools.svelte";
   import ResourceChip from "./ResourceChip.svelte";
   import { runMetrics } from "$lib/metrics.svelte";
@@ -76,6 +75,19 @@
     return defaultAutostartScript(part)?.name ?? autostartCandidates[0]?.name ?? null;
   });
   let tab = $state<"details" | "logs">("details");
+  let detailsTab = $state<HTMLButtonElement | undefined>(undefined);
+  let logsTab = $state<HTMLButtonElement | undefined>(undefined);
+
+  function onTabKeyDown(event: KeyboardEvent) {
+    const tabs = ["details", "logs"] as const;
+    const next = nextTabIndex(event.key, tabs.indexOf(tab), tabs.length);
+    if (next < 0) return;
+    event.preventDefault();
+    tab = tabs[next];
+    void tick().then(() => {
+      (next === 0 ? detailsTab : logsTab)?.focus();
+    });
+  }
   let closeButton = $state<HTMLButtonElement | undefined>(undefined);
   let seenPartId: string | null = null;
 
@@ -213,25 +225,31 @@
   {:else}
     <div class="panel-tabs" role="tablist">
       <button
+        bind:this={detailsTab}
         id="control-panel-tab-details"
+        tabindex={tab === "details" ? 0 : -1}
         class="panel-tab"
         class:active={tab === "details"}
         type="button"
         role="tab"
         aria-selected={tab === "details"}
         aria-controls="control-panel-panel-details"
+        onkeydown={onTabKeyDown}
         onclick={() => (tab = "details")}
       >
         {t("panel.tab.details")}
       </button>
       <button
+        bind:this={logsTab}
         id="control-panel-tab-logs"
+        tabindex={tab === "logs" ? 0 : -1}
         class="panel-tab"
         class:active={tab === "logs"}
         type="button"
         role="tab"
         aria-selected={tab === "logs"}
         aria-controls="control-panel-panel-logs"
+        onkeydown={onTabKeyDown}
         onclick={() => (tab = "logs")}
       >
         {t("panel.tab.logs")}
@@ -382,42 +400,14 @@
         {#if missingDeps}
           <section class="panel-section">
             <h3>{t("deps.status")}</h3>
-            <p class="hint">{t("deps.statusHint", { command: installCommand(part) })}</p>
-            <div class="panel-actions">
-              <button
-                class="btn"
-                type="button"
-                disabled={isPending(part.id, "install") || Boolean(runningFor(part.id, "install"))}
-                title={t("deps.explain", { command: installCommand(part) })}
-                onclick={() => startInstall(part.id, dash.groups)}
-              >
-                {runningFor(part.id, "install") || isPending(part.id, "install") ? t("deps.installing") : t("deps.install")}
-              </button>
-            </div>
+            <DepsInstall {part} variant="panel" />
           </section>
         {/if}
 
         {#if databases.length}
           <section class="panel-section">
             <h3>{t("panel.databases")}</h3>
-            <ul class="db-panel-list">
-              {#each databases as db, index (`${db.engine}-${db.port ?? ""}-${db.path ?? ""}-${index}`)}
-                <li>
-                  <span class="db-engine">{databaseEngineLabel(db.engine)}</span>
-                  {#if db.port != null}
-                    <span class="db-meta">:{db.port}</span>
-                  {:else if db.path}
-                    <span class="db-meta path" title={db.path}>{db.path}</span>
-                  {/if}
-                  {#if db.host}
-                    <span class="db-meta">{db.host}</span>
-                  {/if}
-                  <span class="db-source" title={db.detail ?? undefined}>
-                    {databaseSourceLabel(db.source)}{#if db.detail} · {db.detail}{/if}
-                  </span>
-                </li>
-              {/each}
-            </ul>
+            <DatabaseList {databases} variant="panel" />
           </section>
         {/if}
 
@@ -598,7 +588,7 @@
     display: flex;
     flex-direction: column;
     padding: 0;
-    background: #0b0c10;
+    background: var(--surface-code);
   }
   .panel-section {
     margin: 0 16px 14px;
@@ -614,8 +604,9 @@
   .command-preview {
     margin: 8px 0;
     padding: 10px 12px;
+    border: 1px solid var(--line);
     border-radius: var(--radius-lg);
-    background: rgba(255, 255, 255, 0.04);
+    background: var(--surface-code);
     display: flex;
     flex-direction: column;
     gap: 10px;
@@ -635,9 +626,8 @@
   }
   .preview-command {
     margin: 0;
-    padding: 8px 10px;
-    border-radius: var(--radius);
-    background: rgba(0, 0, 0, 0.28);
+    padding: 0;
+    background: transparent;
     overflow-x: auto;
     overscroll-behavior: contain;
     white-space: pre-wrap;
@@ -658,39 +648,6 @@
     margin-top: auto;
     padding: 12px 16px 16px;
     border-top: 1px solid var(--line);
-    background: rgba(11, 11, 16, 0.96);
-  }
-  .db-panel-list {
-    list-style: none;
-    margin: 0;
-    padding: 0;
-    display: grid;
-    gap: 6px;
-  }
-  .db-panel-list li {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: baseline;
-    gap: 6px 10px;
-    font-size: var(--font-size-sm);
-    min-width: 0;
-  }
-  .db-engine {
-    font-weight: 650;
-  }
-  .db-meta {
-    color: var(--muted);
-    font-variant-numeric: tabular-nums;
-  }
-  .db-meta.path {
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-    max-width: 100%;
-  }
-  .db-source {
-    margin-left: auto;
-    color: var(--muted);
-    font-size: var(--font-size-xs);
+    background: var(--surface-panel);
   }
 </style>

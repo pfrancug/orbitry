@@ -212,11 +212,11 @@
     max-width: min(24rem, 42vw);
     height: 28px;
     padding: 0 10px 0 8px;
-    border-radius: 999px;
+    border-radius: var(--radius-pill);
     border: 1px solid rgba(251, 191, 36, 0.4);
     background: color-mix(in srgb, var(--sidebar) 75%, rgba(251, 191, 36, 0.2));
-    color: #fde68a;
-    font-size: 12px;
+    color: var(--warn-text);
+    font-size: var(--font-size-sm);
     font-weight: 600;
     white-space: nowrap;
     cursor: pointer;
@@ -242,7 +242,7 @@
     flex: 0 0 auto;
     width: 72px;
     height: 4px;
-    border-radius: 999px;
+    border-radius: var(--radius-pill);
     background: rgba(255, 255, 255, 0.14);
     overflow: hidden;
   }
@@ -255,7 +255,7 @@
   }
   .scan-progress-chevron {
     flex: 0 0 auto;
-    font-size: 14px;
+    font-size: var(--font-size);
     line-height: 1;
     transform: rotate(90deg);
     transition: transform 200ms ease;
@@ -283,7 +283,7 @@
     gap: 8px;
   }
   .scan-progress-head strong {
-    font-size: 12px;
+    font-size: var(--font-size-sm);
     font-weight: 600;
   }
   .scan-progress-areas {
@@ -308,7 +308,7 @@
     align-items: center;
     justify-content: center;
     flex: 0 0 auto;
-    font-size: 12px;
+    font-size: var(--font-size-sm);
     line-height: 1;
   }
   .area-icon.done {
@@ -334,20 +334,20 @@
     animation: scan-progress-spin 0.8s linear infinite;
   }
   .area-label {
-    font-size: 12px;
+    font-size: var(--font-size-sm);
     font-weight: 600;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
   }
   .area-state {
-    font-size: 12px;
+    font-size: var(--font-size-sm);
     color: var(--muted);
     white-space: nowrap;
   }
   .area-error {
     grid-column: 1 / -1;
-    font-size: 12px;
+    font-size: var(--font-size-sm);
     color: var(--danger);
     overflow-wrap: anywhere;
   }

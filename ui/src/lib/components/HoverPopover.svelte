@@ -200,7 +200,7 @@
   .hover-popover-trigger:focus-visible {
     outline: 2px solid var(--accent);
     outline-offset: 2px;
-    border-radius: 999px;
+    border-radius: var(--radius-pill);
   }
   .hover-popover-trigger:disabled {
     cursor: default;
@@ -215,16 +215,16 @@
     /* Bridge the gap so moving from the trigger into the popup keeps hover. */
     padding: 10px 8px 8px;
     margin-top: -4px;
-    border-radius: 10px;
+    border-radius: var(--radius-lg);
     border: 1px solid var(--line-strong);
-    background: rgba(14, 14, 19, 0.98);
+    background: var(--surface-popover);
     box-shadow: var(--shadow);
     color: var(--text);
     font-weight: 400;
     letter-spacing: 0;
     text-transform: none;
     white-space: normal;
-    font-size: 12px;
+    font-size: var(--font-size-sm);
   }
   .hover-popover-layer[hidden] {
     display: none;

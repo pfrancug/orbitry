@@ -1,0 +1,101 @@
+.update-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 80;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  background: var(--overlay-scrim);
+  backdrop-filter: blur(10px);
+}
+.update-card {
+  width: min(420px, 100%);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-lg);
+  background: var(--surface-popover);
+  box-shadow: var(--shadow);
+  padding: 16px;
+}
+.update-card h2 {
+  margin: 0;
+  font-family: var(--display);
+  font-size: var(--font-size-title);
+  letter-spacing: -0.03em;
+}
+.update-sub {
+  margin: 6px 0 18px;
+  color: var(--muted);
+  font-size: var(--font-size-sm);
+}
+.update-steps {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.update-step {
+  display: grid;
+  grid-template-columns: 14px minmax(0, 1fr);
+  gap: 8px 10px;
+  align-items: center;
+  color: var(--muted);
+  font-size: var(--font-size);
+}
+.update-step.active { color: var(--text); }
+.update-step.done { color: var(--ok); }
+.update-step.failed { color: var(--danger); }
+.update-step-mark {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  border: 1.5px solid currentColor;
+  justify-self: center;
+}
+.update-step.active .update-step-mark {
+  background: var(--accent);
+  border-color: var(--accent);
+  box-shadow: 0 0 0 4px rgba(138, 164, 255, 0.16);
+}
+.update-step.done .update-step-mark {
+  background: var(--ok);
+  border-color: var(--ok);
+}
+.update-step.failed .update-step-mark {
+  background: var(--danger);
+  border-color: var(--danger);
+}
+.update-step-label em {
+  font-style: normal;
+  margin-left: 6px;
+  color: var(--accent);
+  font-variant-numeric: tabular-nums;
+}
+.update-bar {
+  grid-column: 2;
+  height: 4px;
+  border-radius: var(--radius-pill);
+  background: rgba(255, 255, 255, 0.08);
+  position: relative;
+  overflow: hidden;
+}
+.update-bar::after {
+  content: "";
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: var(--pct, 0%);
+  background: var(--accent);
+  border-radius: inherit;
+}
+.update-msg {
+  margin: 14px 0 0;
+  color: var(--muted);
+  font-size: var(--font-size-sm);
+}
+.update-error {
+  margin: 14px 0 12px;
+  color: var(--danger);
+  font-size: var(--font-size);
+}

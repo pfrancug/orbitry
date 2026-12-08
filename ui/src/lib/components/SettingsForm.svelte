@@ -611,10 +611,10 @@
     text-align: left;
     padding: 0.45rem 0.65rem;
     border: 1px solid transparent;
-    border-radius: var(--radius, 8px);
+    border-radius: var(--radius);
     background: transparent;
     color: var(--muted);
-    font-size: 12.5px;
+    font-size: var(--font-size-sm);
     font-weight: 550;
     cursor: pointer;
     line-height: 1.25;
@@ -651,7 +651,7 @@
     justify-content: center;
     width: 1.7rem;
     height: 1.7rem;
-    border-radius: 8px;
+    border-radius: var(--radius-lg);
     border: 1px solid var(--line);
     background: rgba(255, 255, 255, 0.03);
     color: var(--muted);
@@ -664,15 +664,15 @@
     min-width: 0;
   }
   .plugin-status {
-    font-size: 11.5px;
+    font-size: var(--font-size-xs);
     color: var(--muted);
     font-weight: 550;
   }
-  .plugin-status.ok { color: #86efac; }
+  .plugin-status.ok { color: var(--success-text); }
   .plugin-status.off { color: var(--muted); }
   .plugin-reason {
     margin: 0 0 0.55rem;
-    font-size: 12px;
+    font-size: var(--font-size-sm);
     color: var(--muted);
   }
   .plugin-chips {
@@ -684,13 +684,13 @@
   .plugin-reads {
     margin: 0 0 0.75rem;
     padding-left: 1.1rem;
-    font-size: 12px;
+    font-size: var(--font-size-sm);
     color: var(--muted);
     line-height: 1.45;
   }
   .plugin-reads code {
     font-family: var(--mono);
-    font-size: 11px;
+    font-size: var(--font-size-xs);
     color: var(--text);
   }
   .plugin-versions {
@@ -703,7 +703,7 @@
   .plugin-versions li {
     display: grid;
     gap: 1px;
-    font-size: 12px;
+    font-size: var(--font-size-sm);
     color: var(--muted);
     line-height: 1.4;
   }
@@ -716,7 +716,7 @@
   }
   .plugin-versions code {
     font-family: var(--mono);
-    font-size: 11px;
+    font-size: var(--font-size-xs);
     color: var(--text);
     overflow: hidden;
     text-overflow: ellipsis;
@@ -727,7 +727,7 @@
     align-items: center;
     gap: 0.55rem;
     margin: 0.65rem 0 0.85rem;
-    font-size: 0.88rem;
+    font-size: var(--font-size-xs);
   }
   .autostart-row { margin: 0 0 0.45rem; }
   .open-in-list {
@@ -770,7 +770,7 @@
     gap: 0.3rem;
     color: var(--accent);
     text-decoration: none;
-    font-size: 0.88rem;
+    font-size: var(--font-size-xs);
     line-height: 1;
     white-space: nowrap;
   }
@@ -796,7 +796,7 @@
   }
   .lan-url-list code {
     font-family: var(--mono);
-    font-size: 12px;
+    font-size: var(--font-size-sm);
   }
   @media (max-width: 720px) {
     .lan-password-form {

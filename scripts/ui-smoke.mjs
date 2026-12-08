@@ -7,6 +7,7 @@
  *   node scripts/ui-smoke.mjs
  */
 import http from "node:http";
+import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -25,6 +26,23 @@ const MIME = {
   ".json": "application/json",
   ".woff2": "font/woff2",
   ".map": "application/json",
+};
+
+// Latest snapshot replayed on /api/scan/events connect, mirroring the real
+// server's scan_progress_payload() for a finished scan (scanComplete clears
+// the UI scan-progress surface; see handle_scan_progress in the Rust server).
+const scanCompletePayload = {
+  type: "scanProgress",
+  phase: "contents",
+  catalogsFound: 0,
+  catalogsTotal: null,
+  catalogsDone: null,
+  areas: [
+    { key: "applications", state: "done", found: 0, error: null },
+    { key: "databases", state: "done", found: 0, error: null },
+    { key: "models", state: "done", found: 0, error: null },
+  ],
+  scanComplete: true,
 };
 
 const scanDiff = {
@@ -518,6 +536,134 @@ function json(res, body, status = 200) {
   res.end(data);
 }
 
+// --- WebSocket mock -------------------------------------------------------
+// The real server accepts WS upgrades on /api/scan/events (replays the
+// latest scan-progress snapshot on connect, then stays open) and on
+// /api/runs/{id}/logs (replays run + lines, 404 for unknown runs). Answer
+// upgrades the same way; a plain HTTP 200 here makes the browser fail the
+// handshake ("Unexpected response code: 200") on every page load.
+const WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
+
+function wsAcceptKey(key) {
+  return crypto.createHash("sha1").update(key + WS_GUID).digest("base64");
+}
+
+function encodeWsFrame(opcode, payload) {
+  const data = Buffer.isBuffer(payload) ? payload : Buffer.from(payload, "utf8");
+  let header;
+  if (data.length < 126) {
+    header = Buffer.from([0x80 | opcode, data.length]);
+  } else if (data.length <= 0xffff) {
+    header = Buffer.alloc(4);
+    header[0] = 0x80 | opcode;
+    header[1] = 126;
+    header.writeUInt16BE(data.length, 2);
+  } else {
+    header = Buffer.alloc(10);
+    header[0] = 0x80 | opcode;
+    header[1] = 127;
+    header.writeBigUInt64BE(BigInt(data.length), 2);
+  }
+  return Buffer.concat([header, data]);
+}
+
+/** Minimal frame pump: close -> close+end, ping -> pong, anything else ignored. */
+function handleWsFrames(socket, head) {
+  let buffer = head && head.length ? Buffer.from(head) : Buffer.alloc(0);
+  let closed = false;
+  const drain = () => {
+    while (!closed) {
+      if (buffer.length < 2) return;
+      const opcode = buffer[0] & 0x0f;
+      const masked = (buffer[1] & 0x80) !== 0;
+      let length = buffer[1] & 0x7f;
+      let offset = 2;
+      if (length === 126) {
+        if (buffer.length < offset + 2) return;
+        length = buffer.readUInt16BE(offset);
+        offset += 2;
+      } else if (length === 127) {
+        if (buffer.length < offset + 8) return;
+        const big = buffer.readBigUInt64BE(offset);
+        offset += 8;
+        if (big > 1024 * 1024) {
+          closed = true;
+          socket.destroy();
+          return;
+        }
+        length = Number(big);
+      }
+      let maskKey = null;
+      if (masked) {
+        if (buffer.length < offset + 4) return;
+        maskKey = buffer.subarray(offset, offset + 4);
+        offset += 4;
+      }
+      if (buffer.length < offset + length) return;
+      const payload = Buffer.from(buffer.subarray(offset, offset + length));
+      buffer = buffer.subarray(offset + length);
+      if (maskKey) {
+        for (let i = 0; i < payload.length; i += 1) payload[i] ^= maskKey[i % 4];
+      }
+      if (opcode === 0x8) {
+        closed = true;
+        socket.write(encodeWsFrame(0x8, payload.subarray(0, 125)));
+        socket.end();
+        return;
+      }
+      if (opcode === 0x9) socket.write(encodeWsFrame(0xa, payload));
+    }
+  };
+  socket.on("data", (chunk) => {
+    buffer = Buffer.concat([buffer, chunk]);
+    drain();
+  });
+  drain();
+}
+
+function handleUpgrade(req, socket, head) {
+  socket.on("error", () => {});
+  const url = new URL(req.url ?? "/", "http://127.0.0.1");
+  const isScanEvents = url.pathname === "/api/scan/events";
+  const logsMatch = url.pathname.match(/^\/api\/runs\/([^/]+)\/logs$/);
+  if (!isScanEvents && !logsMatch) {
+    socket.write("HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n");
+    socket.destroy();
+    return;
+  }
+  let firstPayload;
+  if (logsMatch) {
+    const runId = decodeURIComponent(logsMatch[1]);
+    const run = (mocks["GET /api/runs"]?.runs ?? []).find((item) => item.id === runId);
+    if (!run) {
+      socket.write("HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\nrun not found");
+      socket.destroy();
+      return;
+    }
+    firstPayload = JSON.stringify({ type: "replay", run, lines: [] });
+  } else {
+    firstPayload = JSON.stringify(scanCompletePayload);
+  }
+  const key = req.headers["sec-websocket-key"];
+  if (!key) {
+    socket.destroy();
+    return;
+  }
+  socket.write(
+    [
+      "HTTP/1.1 101 Switching Protocols",
+      "Upgrade: websocket",
+      "Connection: Upgrade",
+      `Sec-WebSocket-Accept: ${wsAcceptKey(key)}`,
+      "",
+      "",
+    ].join("\r\n"),
+  );
+  socket.setTimeout(0);
+  handleWsFrames(socket, head);
+  socket.write(encodeWsFrame(0x1, firstPayload));
+}
+
 function serveStatic(req, res) {
   const url = new URL(req.url ?? "/", "http://127.0.0.1");
   let rel = decodeURIComponent(url.pathname);
@@ -618,14 +764,17 @@ async function runSmoke(base) {
   const browser = await chromium.launch({ headless: true, executablePath });
   const errors = [];
   try {
-    const page = await browser.newPage({ viewport: { width: 1280, height: 720 } });
+    // Pin en-US: smoke asserts English labels, so the run must not depend on
+    // the host browser's UI language (CI runners default to en, dev hosts may not).
+    const page = await browser.newPage({ viewport: { width: 1280, height: 720 }, locale: "en-US" });
     page.on("pageerror", (err) => errors.push(`pageerror: ${err.message}`));
     page.on("console", (msg) => {
       if (msg.type() !== "error") return;
       const text = msg.text();
       // Expected during the models-failure resilience check.
       if (expectingModelsFailure && /500|Failed to load resource/i.test(text)) return;
-      // Smoke HTTP server has no log WebSocket; visiting /logs with a mock run is expected noise.
+      // Unknown run ids get a 404 WS handshake from the mock (like the real
+      // server); known runs upgrade and replay. Filter only that 404 noise.
       if (/WebSocket connection to .*\/api\/runs\/.+\/logs/i.test(text)) return;
       errors.push(`console: ${text}`);
     });
@@ -712,7 +861,10 @@ async function runSmoke(base) {
     await page.goto(`${base}/projects`, { waitUntil: "networkidle" });
     await page.waitForSelector(".project-row .title-row", { timeout: 10_000 });
     const aiPlacement = await page.evaluate(() => {
-      const rows = [...document.querySelectorAll(".project-row .title-row")];
+      // Badges sit in .project-badges, siblings of the project-row <button>
+      // inside .project-head (never nested inside a <button>); the name and
+      // the badge are compared at head level: badge must follow the name.
+      const rows = [...document.querySelectorAll("section.project .project-head")];
       const findings = [];
       for (const row of rows) {
         const h2 = row.querySelector("h2");
@@ -720,15 +872,16 @@ async function runSmoke(base) {
         if (!h2 || !badge) continue;
         const kids = [...row.children];
         const nameIdx = kids.findIndex((el) => el === h2 || el.contains(h2));
-        const badgeWrap = badge.closest("[role='presentation']") ?? badge;
-        const badgeIdx = kids.findIndex((el) => el === badgeWrap || el.contains(badge));
+        const badgeIdx = kids.findIndex((el) => el === badge || el.contains(badge));
+        const trigger = badge.closest(".hover-popover-trigger");
         findings.push({
           name: h2.textContent?.trim() ?? "",
           nameIdx,
           badgeIdx,
-          // Custom HoverPopover replaces the native title tooltip; aria-label keeps the summary.
-          label: badge.getAttribute("aria-label") ?? "",
-          nativeTitle: badge.getAttribute("title") ?? "",
+          // HoverPopover puts the accessible name on its trigger button.
+          label: trigger?.getAttribute("aria-label") ?? badge.getAttribute("aria-label") ?? "",
+          nativeTitle:
+            badge.getAttribute("title") ?? trigger?.getAttribute("title") ?? "",
         });
       }
       return findings;
@@ -763,14 +916,14 @@ async function runSmoke(base) {
     }
 
     // Projects must not show crash/fail dots — only running indicators.
-    const failDots = await page.locator(".project-row .dot.fail, .app-row .status-dot.fail").count();
+    const failDots = await page.locator(".project-head .dot.fail, .app-row .status-dot.fail").count();
     if (failDots) errors.push(`Projects page still shows ${failDots} fail indicator(s)`);
 
     // Swift + bare-git projects: tech tag, empty scripts, no crash.
     const projectNames = await page.locator(".project-row h2").allTextContents();
     if (!projectNames.some((name) => /orbit-ios/i.test(name))) errors.push("orbit-ios Swift project missing from list");
     if (!projectNames.some((name) => /scratch-notes/i.test(name))) errors.push("scratch-notes generic project missing from list");
-    const swiftBadge = await page.locator(".project-row .tech-badge.tech-swift").count();
+    const swiftBadge = await page.locator(".project-head .tech-badge.tech-swift").count();
     if (!swiftBadge) errors.push("Swift tech badge missing on Projects page");
     for (const label of ["orbit-ios", "scratch-notes"]) {
       const row = page.locator(".project-row", { hasText: label }).first();
@@ -918,7 +1071,7 @@ async function runSmoke(base) {
       if (!projectsOk) errors.push("projects page empty after models fetch failure");
       if (crashed) errors.push("projects page crashed after models fetch failure");
       // Still expect AI badges from aiDependencies even without models inventory.
-      const depOnly = await page.locator(".project-row .ai-badge").count();
+      const depOnly = await page.locator(".project-head .ai-badge").count();
       if (!depOnly) {
         errors.push("AI badges from aiDependencies missing after models fetch failure");
       }
@@ -1042,6 +1195,7 @@ if (!fs.existsSync(path.join(DIST, "index.html"))) {
 const serveOnly = process.env.ORBITRY_SMOKE_SERVE_ONLY === "1";
 const preferredPort = Number(process.env.ORBITRY_SMOKE_PORT || "0") || 0;
 const server = http.createServer(handler);
+server.on("upgrade", handleUpgrade);
 await new Promise((resolve) => server.listen(preferredPort, "127.0.0.1", resolve));
 const { port } = server.address();
 const base = `http://127.0.0.1:${port}`;

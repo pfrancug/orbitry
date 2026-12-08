@@ -51,11 +51,6 @@ jobs:
         continue-on-error: true
         run: npm audit
 
-      - name: UI smoke
-        run: |
-          npm install --no-save --prefix ui playwright@1.55.0
-          npx --yes --prefix ui playwright install --with-deps chromium
-          node scripts/ui-smoke.mjs
       - name: Check Rust
         run: cargo check -p orbitry-core -p orbitry
 
@@ -69,3 +64,11 @@ jobs:
         run: |
           cargo install cargo-audit --locked
           cargo audit
+
+      # UI smoke runs last: it is the slowest/flakiest step and must not
+      # block the Rust checks above from reporting.
+      - name: UI smoke
+        run: |
+          npm install --no-save --prefix ui playwright@1.55.0
+          npx --yes --prefix ui playwright install --with-deps chromium
+          node scripts/ui-smoke.mjs

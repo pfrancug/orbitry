@@ -20,6 +20,7 @@
     (dash.config?.plugins ?? []).find((entry) => entry.id === "config-bridge")?.bridge
       ?? dash.config?.bridgeStatus,
   );
+  const bridgeEnabled = $derived(dash.config ? dash.config.configBridge !== "off" : false);
   const ahkPluginStatus = $derived(
     (dash.config?.plugins ?? []).find((entry) => entry.id === "ahk")?.ahk
       ?? dash.config?.ahkStatus,
@@ -40,7 +41,6 @@
     officialUrl: string | null;
   };
   const pluginDefs: PluginDef[] = [
-    { id: "config-bridge", uiId: "nodejs", headingKey: "settings.bridge", purposeKey: "settings.plugin.bridge.purpose", enableKey: "settings.plugin.bridge.enable", officialUrl: null },
     { id: "ahk", uiId: "ahk", headingKey: "settings.plugin.ahk", purposeKey: "settings.plugin.ahk.purpose", enableKey: "settings.plugin.ahk.enable", officialUrl: "https://www.autohotkey.com" },
     { id: "node", uiId: "node", headingKey: "settings.plugin.langNode", purposeKey: "settings.plugin.langNode.purpose", enableKey: "settings.plugin.langNode.enable", officialUrl: "https://nodejs.org" },
     { id: "rust", uiId: "rust", headingKey: "settings.plugin.langRust", purposeKey: "settings.plugin.langRust.purpose", enableKey: "settings.plugin.langRust.enable", officialUrl: "https://www.rust-lang.org" },
@@ -54,7 +54,6 @@
     const config = dash.config;
     if (!config) return false;
     switch (def.id) {
-      case "config-bridge": return config.configBridge !== "off";
       case "ahk": return config.ahkPlugin !== false;
       case "node": return config.langNode !== false;
       case "rust": return config.langRust !== false;
@@ -68,7 +67,6 @@
 
   function togglePlugin(def: PluginDef, enabledOn: boolean) {
     switch (def.id) {
-      case "config-bridge": void setConfigBridge(enabledOn ? "on" : "off"); break;
       case "ahk": void setAhkPlugin(enabledOn); break;
       case "node": void setTechPlugin("langNode", enabledOn); break;
       case "rust": void setTechPlugin("langRust", enabledOn); break;
@@ -528,7 +526,16 @@
               enableKey={def.enableKey}
               officialUrl={def.officialUrl}
               entry={pluginEntry(def.id)}
-              bridgeStatus={nodePluginStatus}
+              bridge={def.id === "node"
+                ? {
+                    enabled: bridgeEnabled,
+                    status: nodePluginStatus ?? null,
+                    saving: dash.saving,
+                    onToggle: (enabledOn: boolean) => {
+                      void setConfigBridge(enabledOn ? "on" : "off");
+                    },
+                  }
+                : null}
               ahkStatus={ahkPluginStatus}
               enabled={pluginEnabled(def)}
               saving={dash.saving}
@@ -707,10 +714,12 @@
   }
   .warn-hint { color: var(--warn); }
   .lan-password-form {
-    grid-template-columns: 1fr 1fr auto;
+    grid-template-columns: repeat(2, minmax(0, var(--settings-field-max))) auto;
+    justify-content: start;
   }
   .lan-password-form-reauth {
-    grid-template-columns: 1fr 1fr 1fr auto;
+    grid-template-columns: repeat(3, minmax(0, calc((var(--settings-field-max) - var(--space-2)) / 2))) auto;
+    justify-content: start;
   }
   .lan-url-list {
     list-style: none;

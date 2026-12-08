@@ -36,7 +36,7 @@
     enableKey,
     officialUrl = null,
     entry = null,
-    bridgeStatus = null,
+    bridge = null,
     ahkStatus = null,
     enabled,
     saving,
@@ -50,7 +50,13 @@
     enableKey: string;
     officialUrl?: string | null;
     entry?: PluginStatus | null;
-    bridgeStatus?: BridgeStatus | null;
+    /** Config bridge folded into the Node.js card: its own toggle and state. */
+    bridge?: {
+      enabled: boolean;
+      status: BridgeStatus | null;
+      saving: boolean;
+      onToggle: (enabled: boolean) => void;
+    } | null;
     ahkStatus?: AhkStatus | null;
     enabled: boolean;
     saving: boolean;
@@ -59,7 +65,7 @@
     onToggle: (enabled: boolean) => void;
   } = $props();
 
-  const isBridge = $derived(uiId === "nodejs");
+  const isNode = $derived(uiId === "node");
   const isAhk = $derived(uiId === "ahk");
   const isDocker = $derived(uiId === "docker");
   const isSwift = $derived(uiId === "swift");
@@ -82,13 +88,9 @@
     if (!enabled) return { text: t("settings.pluginTech.disabled"), tone: "off" as const };
     if (windowsOnly) return { text: t("settings.plugin.runtime.windowsOnly"), tone: "off" as const };
     if (!runtime) {
-      const legacyLabel = isBridge
-        ? bridgeStatus?.label
-        : isAhk
-          ? ahkStatus?.label
-          : null;
+      const legacyLabel = isAhk ? ahkStatus?.label : null;
       if (legacyLabel) {
-        const available = isBridge ? bridgeStatus?.available : ahkStatus?.available;
+        const available = ahkStatus?.available;
         return { text: legacyLabel, tone: available ? ("ok" as const) : ("off" as const) };
       }
       if (entry) {
@@ -116,7 +118,7 @@
         ? `${tool} · ${runtime.version}`
         : `${tool} · ${t("settings.plugin.runtime.installed")}`;
     }
-    if (isBridge && bridgeStatus?.nodeVersion) return `node · ${bridgeStatus.nodeVersion}`;
+    if (isNode && bridge?.status?.nodeVersion) return `node · ${bridge.status.nodeVersion}`;
     if (isAhk) {
       if (legacyWindowsOnly) return t("settings.plugin.runtime.windowsOnly");
       const interpreters = ahkStatus?.interpreters ?? [];
@@ -130,8 +132,8 @@
   });
 
   const detailPath = $derived(
-    isBridge || isDocker || isSwift
-      ? (runtime?.path ?? (isBridge ? bridgeStatus?.nodePath : null) ?? null)
+    isNode || isDocker || isSwift
+      ? (runtime?.path ?? (isNode ? bridge?.status?.nodePath : null) ?? null)
       : null,
   );
   const runtimeTitle = $derived.by(() => {
@@ -140,12 +142,25 @@
   });
 
   const bridgeReason = $derived.by(() => {
-    if (!isBridge || !bridgeStatus) return null;
-    if (bridgeStatus.state === "node-missing") return t("settings.nodeMissing");
-    if (bridgeStatus.state === "plugin-missing") return t("settings.pluginMissing");
-    return bridgeStatus.error ?? null;
+    const status = bridge?.status;
+    if (!status) return null;
+    if (status.state === "node-missing") return t("settings.nodeMissing");
+    if (status.state === "plugin-missing") return t("settings.pluginMissing");
+    return status.error ?? null;
   });
-  const hasBridgeDetails = $derived(isBridge && Boolean(bridgeReason || detailPath));
+
+  // Bridge row state: the surface that used to sit on its own card.
+  const bridgeState = $derived.by((): { text: string; tone: "ok" | "warn" | "off" } | null => {
+    if (!bridge) return null;
+    if (!bridge.enabled) return { text: t("settings.bridgeOff"), tone: "off" };
+    const state = bridge.status?.state;
+    if (state === "node-missing") return { text: t("settings.bridge.stateNodeMissing"), tone: "warn" };
+    if (state === "enabled" || state === "available") {
+      return { text: t("settings.bridge.stateEnabled"), tone: "ok" };
+    }
+    return { text: t("settings.bridgeUnknown"), tone: "off" };
+  });
+  const hasBridgeDetails = $derived(isNode && Boolean(bridgeReason || detailPath));
   const ahkInterpreters = $derived(
     ahkStatus?.interpreters?.length
       ? ahkStatus.interpreters
@@ -163,9 +178,7 @@
 <section class="settings-card plugin-card" data-plugin={uiId}>
   <header class="plugin-head">
     <span class="plugin-icon" aria-hidden="true">
-      {#if isBridge}
-        <Icon name="bridge" size={18} />
-      {:else if brandSvg}
+      {#if brandSvg}
         <span class="plugin-brand">{@html brandSvg}</span>
       {:else}
         <span class="plugin-monogram">{monogram}</span>
@@ -216,7 +229,7 @@
     </button>
     <div id={detailsId} class="reveal" class:open={expanded}>
       <div class="reveal-inner plugin-details-inner">
-        {#if isBridge && bridgeReason}
+        {#if bridgeReason}
           <p class="plugin-detail-line">{bridgeReason}</p>
         {/if}
         {#if isAhk}
@@ -244,7 +257,7 @@
         {#if dockerDaemon}
           <p class="plugin-detail-line">{t("settings.plugin.runtime.daemonUnreachable")}</p>
         {/if}
-        {#if detailPath && (isBridge || isDocker || isSwift)}
+        {#if detailPath && (isNode || isDocker || isSwift)}
           <p class="plugin-detail-line">
             <code title={detailPath}>{detailPath}</code>
           </p>
@@ -262,6 +275,46 @@
     />
     {t(enableKey)}
   </label>
+
+  {#if bridge && bridgeState}
+    <div class="plugin-bridge" data-bridge>
+      <div class="plugin-bridge-head">
+        <span class="plugin-bridge-title">{t("settings.nodePorts.title")}</span>
+        <span
+          class="plugin-bridge-state"
+          data-bridge-state
+          class:ok={bridgeState.tone === "ok"}
+          class:warn={bridgeState.tone === "warn"}
+        >
+          {bridgeState.text}
+        </span>
+      </div>
+      <ul class="plugin-bridge-list" data-bridge-list>
+        <li>
+          <span class="plugin-bridge-tool">Vite</span>
+          <span class="plugin-bridge-file">{t("settings.nodePorts.vite")}</span>
+        </li>
+        <li>
+          <span class="plugin-bridge-tool">Next.js</span>
+          <span class="plugin-bridge-file">{t("settings.nodePorts.next")}</span>
+        </li>
+        <li>
+          <span class="plugin-bridge-tool">Astro</span>
+          <span class="plugin-bridge-file">{t("settings.nodePorts.astro")}</span>
+        </li>
+      </ul>
+      <label class="plugin-bridge-toggle" title={bridge.status?.error ?? undefined}>
+        <input
+          type="checkbox"
+          data-bridge-toggle
+          checked={bridge.enabled}
+          disabled={bridge.saving}
+          onchange={(event) => bridge?.onToggle(event.currentTarget.checked)}
+        />
+        {t("settings.nodePorts.enable")}
+      </label>
+    </div>
+  {/if}
 </section>
 
 <style>
@@ -269,6 +322,7 @@
     display: flex;
     flex-direction: column;
     height: 100%;
+    min-width: 0;
   }
   .plugin-card .settings-heading {
     margin: 0;
@@ -365,6 +419,8 @@
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
+    min-width: 0;
+    max-width: 100%;
   }
   .plugin-runtime.dim { opacity: 0.55; }
   .plugin-details-btn {
@@ -382,13 +438,22 @@
     align-self: flex-start;
   }
   .plugin-details-btn:hover { color: var(--text); }
+  /* The details disclosure opens with overflow: visible (projects.css), so a
+     long unbreakable path would paint outside the card. Every level of the
+     chain is pinned to the card width; the path itself truncates on one line
+     and keeps the full value in its title. */
+  .reveal {
+    grid-template-columns: minmax(0, 1fr);
+  }
   .plugin-details-inner {
     display: grid;
+    grid-template-columns: minmax(0, 1fr);
     gap: 0.35rem;
     padding-bottom: 0.35rem;
   }
   .plugin-detail-line {
     margin: 0;
+    min-width: 0;
     font-size: var(--font-size-sm);
     color: var(--muted);
     line-height: 1.45;
@@ -403,17 +468,22 @@
     text-overflow: ellipsis;
     white-space: nowrap;
     display: block;
+    min-width: 0;
+    max-width: 100%;
   }
   .plugin-versions {
     list-style: none;
     margin: 0;
     padding: 0;
     display: grid;
+    grid-template-columns: minmax(0, 1fr);
     gap: 0.35rem;
   }
   .plugin-versions li {
     display: grid;
+    grid-template-columns: minmax(0, 1fr);
     gap: 1px;
+    min-width: 0;
     font-size: var(--font-size-sm);
     color: var(--muted);
     line-height: 1.4;
@@ -434,6 +504,85 @@
     font-size: var(--font-size-xs);
   }
   .plugin-toggle input {
+    accent-color: var(--accent);
+    flex: none;
+  }
+  /* Ports row inside the Node.js card: which config files it reads from,
+     its own toggle and one overall state, separated by one hairline. */
+  .plugin-bridge {
+    margin-top: 0.6rem;
+    padding-top: 0.6rem;
+    border-top: 1px solid var(--line);
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 4px;
+    min-width: 0;
+  }
+  .plugin-bridge-head {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 8px;
+    min-width: 0;
+  }
+  .plugin-bridge-title {
+    font-size: var(--font-size-sm);
+    font-weight: 600;
+    min-width: 0;
+  }
+  .plugin-bridge-state {
+    font-size: var(--font-size-xs);
+    color: var(--muted);
+    font-weight: 550;
+    white-space: nowrap;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .plugin-bridge-state.ok { color: var(--success-text); }
+  .plugin-bridge-state.warn { color: var(--warn-text); }
+  .plugin-bridge-list {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 1px;
+    margin: 2px 0;
+    padding: 0;
+    list-style: none;
+    min-width: 0;
+  }
+  .plugin-bridge-list li {
+    display: grid;
+    grid-template-columns: 4.25rem minmax(0, 1fr);
+    align-items: baseline;
+    gap: 8px;
+    min-width: 0;
+    font-size: var(--font-size-xs);
+    line-height: 1.35;
+  }
+  .plugin-bridge-tool {
+    color: var(--text);
+    font-weight: 550;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .plugin-bridge-file {
+    color: var(--muted);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .plugin-bridge-toggle {
+    display: flex;
+    align-items: center;
+    gap: 0.55rem;
+    margin: 2px 0 0;
+    min-width: 0;
+    font-size: var(--font-size-xs);
+    cursor: pointer;
+    overflow-wrap: anywhere;
+  }
+  .plugin-bridge-toggle input {
     accent-color: var(--accent);
     flex: none;
   }

@@ -67,14 +67,26 @@
   --sidebar-rail: 56px;
   --sidebar-duration: 200ms;
   --panel-width: 440px;
-  /* Settings: reading-column measure for the text categories, a wider cap for
-     the Technologies card wall, and the minimum plugin-card width. With the
-     root at 13px, 280px gives 3 columns from ~1280px viewports up, 2 from
-     ~1000px, and 1 below that; 96rem (1248px) keeps the grid at three columns
-     at most, so no card ever stretches across the page. */
-  --settings-measure: 56rem;
-  --settings-wide-max: 96rem;
-  --plugin-card-min: 280px;
+  /* The app is designed for laptops up to 1920x1080. Past that the whole shell
+     (sidebar + content) stops growing at its 1920 viewport width and the rest
+     of the screen stays background margin to the right, left aligned like the
+     sidebar. Below 1920 nothing changes: the shell fills the window. */
+  --app-max-width: 1920px;
+  /* Settings: every category follows the column beside the sidebar. There is
+     no fixed cap (`none`), so a wide window has no dead band to the right of
+     the cards; the list-pane padding is the only gutter. Inside a card, form
+     fields and value rows stop at --settings-field-max (46rem = 598px) and
+     prose at --settings-prose-max (40rem = 520px, ~80 characters at the 12px
+     hint size), so wide cards do not smear their content. --plugin-card-min
+     sets the wall rhythm: auto-fit yields one column below ~950, two up to
+     ~1220, three up to ~1490, four from there, and settings.css pins four
+     columns at >=1600 so a very wide card wall never grows a fifth. 260
+     rather than 280 because the 8px scrollbar leaves the pane short of the
+     3x280+2xgap fit at 1280. */
+  --settings-measure: none;
+  --settings-field-max: 46rem;
+  --settings-prose-max: 40rem;
+  --plugin-card-min: 260px;
   --control-h: 28px;
   --chrome-h: 40px;
   --font-size: 13px;

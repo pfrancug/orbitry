@@ -220,7 +220,9 @@
 <style>
   .toast-stack {
     position: fixed;
-    right: 1.1rem;
+    /* Keep notices over the app column, not out in the margin past the
+       1920px shell cap. Below the cap this is the usual 1.1rem. */
+    right: max(1.1rem, calc(100vw - var(--app-max-width) + 1.1rem));
     bottom: 1.1rem;
     z-index: 60;
     display: flex;

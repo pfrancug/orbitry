@@ -6,12 +6,14 @@
   font-size: var(--font-size-xs);
 }
 
-.pattern-form { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-bottom: 18px; }
+.pattern-form { display: grid; grid-template-columns: repeat(2, minmax(0, var(--settings-field-max))); gap: 8px; margin-bottom: 18px; }
 .pattern-form input, .pattern-form button { grid-column: 1 / -1; }
+.pattern-form button { justify-self: start; }
 
 .root-form {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) auto auto;
+  grid-template-columns: minmax(0, var(--settings-field-max)) auto auto;
+  justify-content: start;
   gap: 8px;
   margin-bottom: 12px;
 }
@@ -64,18 +66,22 @@
   gap: 1rem;
   max-width: var(--settings-measure);
 }
-/* Technologies is a card wall, not a reading column: while that category is
-   shown it may use the available content width so the grid can lay out three
-   cards. The cap stays well under the page width, so no card is ever stretched
-   edge to edge. The other categories keep the narrow measure above. */
-.settings-page:has([data-category="plugins"]) {
-  max-width: var(--settings-wide-max);
-}
 .settings-card {
   background: color-mix(in srgb, var(--panel, #15161c) 88%, transparent);
   border: 1px solid var(--line);
   border-radius: var(--radius-lg);
   padding: 12px 14px 14px;
+}
+/* One measure for every category means some cards are wider than their content
+   needs. Fields and hint text keep a readable width and align left instead of
+   stretching. */
+.settings-card input:not([type="checkbox"]),
+.settings-card select {
+  max-width: var(--settings-field-max);
+}
+.settings-card .hint,
+.settings-card .settings-hint {
+  max-width: var(--settings-prose-max);
 }
 .settings-card h2,
 .settings-card .settings-heading {
@@ -95,6 +101,14 @@
   grid-template-columns: repeat(auto-fit, minmax(min(100%, var(--plugin-card-min)), 1fr));
   grid-auto-rows: 1fr;
   gap: var(--space-3);
+}
+/* The card wall fills the settings column at every width; past 1600px the
+   auto-fit rhythm would add a fifth column, so pin it to four there. Below
+   1600 the min-width token decides 1/2/3 columns. */
+@media (min-width: 1600px) {
+  .plugin-grid {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
 }
 .settings-card input,
 .settings-card select,

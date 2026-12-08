@@ -29,7 +29,7 @@
   function titleOf(item: PortInfo, status: string): string {
     const label = `${portLabel(item, part, script)} :${item.port}`;
     const binds = item.binds?.length ? ` · ${item.binds.join(", ")}` : "";
-    const source = item.source === "bridge" ? " · config bridge" : item.source && item.source !== "process" ? ` · ${item.source}` : "";
+    const source = item.source === "bridge" ? " · project config" : item.source && item.source !== "process" ? ` · ${item.source}` : "";
     if (status === "expected") return `${label} (expected)${source}${binds}`;
     return `${label}${source}${binds}`;
   }
@@ -45,7 +45,7 @@
       {#if status === "expected"}
         <span class="port-chip expected" title={titleOf(item, status)}>
           <em>{label}</em>
-          :{item.port}{#if item.source === "bridge"}<i class="bridge-mark" title="From config bridge">cfg</i>{/if}
+          :{item.port}{#if item.source === "bridge"}<i class="bridge-mark" title="From project config">cfg</i>{/if}
         </span>
       {:else}
         <a
@@ -58,7 +58,7 @@
         >
           <span class="status-dot" class:on={status === "ok"} class:fail={status === "fail"}></span>
           <em>{label}</em>
-          :{item.port}{#if item.source === "bridge"}<i class="bridge-mark" title="From config bridge">cfg</i>{/if}
+          :{item.port}{#if item.source === "bridge"}<i class="bridge-mark" title="From project config">cfg</i>{/if}
         </a>
       {/if}
     {/each}

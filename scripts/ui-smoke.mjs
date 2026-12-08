@@ -177,7 +177,9 @@ const configState = {
       ["node", "settings.plugin.langNode", "langNode", { tool: "node", version: "22.11.0", found: true, path: null }],
       ["rust", "settings.plugin.langRust", "langRust", { tool: "rustc", version: "1.82.0", found: true, path: null }],
       ["python", "settings.plugin.langPython", "langPython", { tool: "python", version: null, found: false, path: null }],
-      ["docker", "settings.plugin.langDocker", "langDocker", { tool: "docker", version: "27.3.1", found: true, path: null, detail: "daemon-unreachable" }],
+      // Deliberately absurd path so the smoke test can prove the details
+      // disclosure truncates it instead of painting past the card edge.
+      ["docker", "settings.plugin.langDocker", "langDocker", { tool: "docker", version: "27.3.1", found: true, path: "/var/lib/docker/overlay2/abcdef0123456789abcdef0123456789/merged/usr/local/bin/docker-with-a-very-long-tail-name", detail: "daemon-unreachable" }],
       ["swift", "settings.plugin.langSwift", "langSwift", null],
       ["go", "settings.plugin.langGo", "langGo", null],
     ].map(([id, labelKey, configKey, runtime]) => ({
@@ -1352,16 +1354,60 @@ async function runSmoke(base) {
       errors.push(`Network settings card missing expected content: ${networkCard}`);
     }
     await page.locator(".settings-nav-btn", { hasText: "Technologies" }).click();
-    await page.waitForSelector('[data-plugin="nodejs"]', { timeout: 5_000 });
-    const nodeCard = await page.locator('[data-plugin="nodejs"]').textContent().catch(() => "");
+    await page.waitForSelector('[data-plugin="node"]', { timeout: 5_000 });
+    const nodeCard = await page.locator('[data-plugin="node"]').textContent().catch(() => "");
     if (!/Node\.js|Vite|Next|Astro|Ports/i.test(nodeCard || "")) {
       errors.push(`Node.js plugin card missing expected content: ${nodeCard}`);
     }
-    if (/\bAuto\b/.test(nodeCard || "") && /segmented/.test(await page.locator('[data-plugin="nodejs"]').innerHTML().catch(() => ""))) {
+    if (/\bAuto\b/.test(nodeCard || "") && /segmented/.test(await page.locator('[data-plugin="node"]').innerHTML().catch(() => ""))) {
       errors.push(`Node.js plugin card still exposes Auto mode: ${nodeCard}`);
     }
-    const nodeToggle = await page.locator('[data-plugin="nodejs"] input[type="checkbox"]').count();
+    const nodeToggle = await page.locator('[data-plugin="node"] .plugin-toggle input[type="checkbox"]').count();
     if (!nodeToggle) errors.push("Node.js plugin card missing on/off toggle");
+    // The port-reading row no longer has a card of its own: it is a secondary
+    // row inside the Node.js card, with its own toggle and state.
+    const standaloneBridgeCard = await page.locator('.plugin-grid [data-plugin="nodejs"]').count();
+    if (standaloneBridgeCard) errors.push("Port-reading row must not have a standalone card in the Technologies grid");
+    const bridgeRow = page.locator('[data-plugin="node"] [data-bridge]');
+    if (!(await bridgeRow.count())) {
+      errors.push("Node.js card is missing the ports-from-configs row");
+    }
+    const bridgeRowText = await bridgeRow.textContent().catch(() => "");
+    for (const fragment of [
+      "Ports from project configs",
+      "Vite",
+      "port from vite.config",
+      "Next.js",
+      "port from next.config",
+      "Astro",
+      "port from astro.config",
+      "Read ports from these config files",
+    ]) {
+      if (!(bridgeRowText || "").includes(fragment)) {
+        errors.push(`Ports row missing "${fragment}": ${bridgeRowText}`);
+      }
+    }
+    // The old internal wording must not leak into the card.
+    if (/\bbridge\b|\bmostek\b/i.test(bridgeRowText || "")) {
+      errors.push(`Ports row still uses bridge wording: ${bridgeRowText}`);
+    }
+    const listItems = await page.locator('[data-plugin="node"] [data-bridge-list] li').count();
+    if (listItems !== 3) {
+      errors.push(`Ports row should list three toolchains, got ${listItems}`);
+    }
+    const bridgeState = (await page
+      .locator('[data-plugin="node"] [data-bridge-state]')
+      .textContent()
+      .catch(() => "")) || "";
+    if (!/enabled|disabled|Node missing|unknown/i.test(bridgeState.trim())) {
+      errors.push(`Ports row state not recognizable: "${bridgeState}"`);
+    }
+    const bridgeToggle = page.locator('[data-plugin="node"] [data-bridge-toggle]');
+    if ((await bridgeToggle.count()) !== 1) {
+      errors.push("Ports row must have exactly one toggle");
+    } else if (await bridgeToggle.isChecked()) {
+      errors.push("Ports row toggle should start off with the fixture config");
+    }
     const ahkCard = await page.locator('[data-plugin="ahk"]').textContent().catch(() => "");
     if (!/AutoHotkey/i.test(ahkCard || "")) {
       errors.push(`AutoHotkey plugin card missing: ${ahkCard}`);
@@ -1386,7 +1432,7 @@ async function runSmoke(base) {
       if (!/available|disabled|Not detected|Daemon unreachable|Windows only|unknown/i.test(techCard)) {
         errors.push(`Technology plugin card missing status (${techId}): ${techCard}`);
       }
-      const techToggle = page.locator(`[data-plugin="${techId}"] input[type="checkbox"]`);
+      const techToggle = page.locator(`[data-plugin="${techId}"] .plugin-toggle input[type="checkbox"]`);
       if (!(await techToggle.count())) {
         errors.push(`Technology plugin card missing on/off toggle (${techId})`);
       } else if (!(await techToggle.isChecked())) {
@@ -1401,7 +1447,9 @@ async function runSmoke(base) {
       errors.push(`Technologies section title mismatch: ${pluginsTitle}`);
     }
     const gridCardCount = await page.locator(".plugin-grid [data-plugin]").count();
-    const fixturePluginCount = (configState.plugins ?? []).length;
+    // The config bridge is folded into the Node.js card, so the wall has one
+    // card fewer than the plugin registry payload.
+    const fixturePluginCount = (configState.plugins ?? []).filter((item) => item.id !== "config-bridge").length;
     if (gridCardCount !== fixturePluginCount) {
       errors.push(`Plugin grid card count ${gridCardCount} != plugins payload count ${fixturePluginCount}`);
     }
@@ -1425,7 +1473,6 @@ async function runSmoke(base) {
     );
     if (!gridNoOverflow) errors.push("Plugin grid overflows viewport horizontally");
     const expectedRuntime = {
-      nodejs: ["22.11.0"],
       ahk: ["Windows only"],
       node: ["22.11.0"],
       rust: ["rustc", "1.82.0"],
@@ -1459,7 +1506,12 @@ async function runSmoke(base) {
         errors.push(`Header state (${cardId}) missing "${expected}": ${stateText}`);
       }
       const toggles = await page.locator(`[data-plugin="${cardId}"] input[type="checkbox"]`).count();
-      if (toggles !== 1) errors.push(`Plugin card (${cardId}) should have exactly one toggle, got ${toggles}`);
+      // The Node.js card carries the folded config-bridge toggle on top of its
+      // own on/off switch.
+      const expectedToggles = cardId === "node" ? 2 : 1;
+      if (toggles !== expectedToggles) {
+        errors.push(`Plugin card (${cardId}) should have ${expectedToggles} toggle(s), got ${toggles}`);
+      }
       const iconSvg = await page.locator(`[data-plugin="${cardId}"] .plugin-icon svg`).count();
       if (!iconSvg) errors.push(`Plugin card (${cardId}) missing local brand icon svg`);
     }
@@ -1488,9 +1540,11 @@ async function runSmoke(base) {
       ),
     );
     if (!linkAttrsOk) errors.push("Official links must use target=_blank and rel containing noopener");
-    const bridgeLinks = await page.locator('[data-plugin="nodejs"] a[data-official-link]').count();
-    if (bridgeLinks) errors.push("Config-bridge card must not have an official-site link");
-    for (const cardId of ["nodejs", "ahk", "docker"]) {
+    // The Node.js card keeps its single official link; the folded config-bridge
+    // row adds none.
+    const nodeLinks = await page.locator('[data-plugin="node"] a[data-official-link]').count();
+    if (nodeLinks !== 1) errors.push(`Node.js card should keep exactly one official-site link, got ${nodeLinks}`);
+    for (const cardId of ["node", "ahk", "docker"]) {
       const btn = page.locator(`[data-plugin="${cardId}"] [data-details-toggle]`);
       if (!(await btn.count())) {
         errors.push(`Details disclosure missing (${cardId})`);
@@ -1498,7 +1552,7 @@ async function runSmoke(base) {
         errors.push(`Details disclosure should start collapsed (${cardId})`);
       }
     }
-    for (const cardId of ["node", "rust", "python", "swift"]) {
+    for (const cardId of ["rust", "python", "swift"]) {
       const btnCount = await page.locator(`[data-plugin="${cardId}"] [data-details-toggle]`).count();
       if (btnCount) errors.push(`Details disclosure should be absent (${cardId})`);
     }
@@ -1512,19 +1566,74 @@ async function runSmoke(base) {
       .isVisible()
       .catch(() => false);
     if (!ahkDetailVisible) errors.push("AHK details region not visible after expand");
-    await page.locator('[data-plugin="nodejs"] [data-details-toggle]').click();
+    await page.locator('[data-plugin="node"] [data-details-toggle]').click();
     await page.waitForTimeout(300);
     const bridgeExpanded = await page
-      .locator('[data-plugin="nodejs"] [data-details-toggle]')
+      .locator('[data-plugin="node"] [data-details-toggle]')
       .getAttribute("aria-expanded");
     if (bridgeExpanded !== "true") errors.push(`Bridge details did not expand: ${bridgeExpanded}`);
     const bridgeDetailText = await page
-      .locator('[data-plugin="nodejs"] .reveal-inner')
+      .locator('[data-plugin="node"] .reveal-inner')
       .first()
       .textContent()
       .catch(() => "");
     if (!/\/usr\/local\/bin\/node/.test(bridgeDetailText || "")) {
       errors.push(`Bridge details missing node path: ${bridgeDetailText}`);
+    }
+    // The variable-length paths served by the fixture must never paint past a
+    // card edge: every <code> path is clamped to one line with an ellipsis and
+    // keeps the full value in its title.
+    await page.locator('[data-plugin="docker"] [data-details-toggle]').click();
+    await page.waitForTimeout(300);
+    const dockerPathVisible = await page
+      .locator('[data-plugin="docker"] .reveal-inner code')
+      .first()
+      .textContent()
+      .catch(() => "");
+    if (!/\/var\/lib\/docker\/overlay2\//.test(dockerPathVisible || "")) {
+      errors.push(`Docker details missing long path: ${dockerPathVisible}`);
+    }
+    const pathOverflow = await page.evaluate(() => {
+      const problems = [];
+      for (const card of document.querySelectorAll(".plugin-grid [data-plugin]")) {
+        const cardRight = card.getBoundingClientRect().right;
+        if (card.scrollWidth > card.clientWidth) {
+          problems.push(`${card.dataset.plugin}:card scrolls (${card.scrollWidth - card.clientWidth}px)`);
+        }
+        for (const code of card.querySelectorAll("code")) {
+          const right = code.getBoundingClientRect().right;
+          if (right > cardRight + 0.5) {
+            problems.push(`${card.dataset.plugin}:path paints ${Math.round(right - cardRight)}px past the card`);
+          }
+          if (!code.getAttribute("title")) {
+            problems.push(`${card.dataset.plugin}:path lost its title attribute`);
+          }
+        }
+      }
+      return problems;
+    });
+    if (pathOverflow.length) errors.push(...pathOverflow);
+    // The bridge toggle keeps writing the existing `configBridge` key through
+    // the same config PUT every other toggle uses.
+    const bridgePut = page.waitForRequest(
+      (req) => req.method() === "PUT" && new URL(req.url()).pathname === "/api/config",
+      { timeout: 5_000 },
+    ).catch(() => null);
+    await page.locator('[data-plugin="node"] [data-bridge-toggle]').click();
+    const bridgeRequest = await bridgePut;
+    if (!bridgeRequest) {
+      errors.push("Toggling the ports row did not save config");
+    } else {
+      const bridgeBody = JSON.parse(bridgeRequest.postData() || "{}");
+      if (bridgeBody.configBridge !== "on") {
+        errors.push(`Ports toggle must send configBridge=on, got ${JSON.stringify(bridgeBody.configBridge)}`);
+      }
+      if (bridgeBody.langNode !== configState.langNode) {
+        errors.push("Ports toggle must not change the Node.js detection setting");
+      }
+    }
+    if (configState.configBridge !== "on") {
+      errors.push(`Ports toggle did not persist configBridge: ${configState.configBridge}`);
     }
 
     // Databases project headers should be distinct from child rows.
@@ -1687,6 +1796,67 @@ async function runSmoke(base) {
         errors.push(`GET /api/config ignoredProjects after remove+reload was ${JSON.stringify(ignoredAfter)}`);
       }
     }
+
+    // Global width cap: the app is designed for laptops up to 1920x1080. At
+    // 2560 nothing may grow past the width the shell has at a 1920 viewport;
+    // below 1920 the shell fills the window; at 1366x768 nothing scrolls
+    // sideways.
+    const measureWidths = () =>
+      page.evaluate(() => {
+        const shell = document.querySelector(".app-shell");
+        const rect = shell.getBoundingClientRect();
+        let widest = rect.right;
+        for (const el of document.querySelectorAll(".app-shell *")) {
+          const box = el.getBoundingClientRect();
+          if (box.width > 0 && box.right > widest) widest = box.right;
+        }
+        const scroller = document.querySelector(".list-pane");
+        return {
+          left: rect.left,
+          width: rect.width,
+          right: rect.right,
+          widest,
+          docScroll: document.scrollingElement.scrollWidth,
+          docClient: document.scrollingElement.clientWidth,
+          paneScroll: scroller ? scroller.scrollWidth : 0,
+          paneClient: scroller ? scroller.clientWidth : 0,
+        };
+      });
+
+    await page.setViewportSize({ width: 2560, height: 1440 });
+    await page.goto(`${base}/settings`, { waitUntil: "networkidle" });
+    const wide = await measureWidths();
+    if (wide.width > 1920.5) {
+      errors.push(`Shell must stop at 1920px on a 2560 viewport, got ${wide.width.toFixed(1)}`);
+    }
+    if (wide.widest > 1920.5) {
+      errors.push(`An element grows past the 1920px shell at a 2560 viewport (right=${wide.widest.toFixed(1)})`);
+    }
+    if (wide.left !== 0) {
+      errors.push(`Capped shell must stay left aligned, got left=${wide.left.toFixed(1)}`);
+    }
+    if (wide.width < 1919) {
+      errors.push(`Shell lost width below the 1920 cap: ${wide.width.toFixed(1)}`);
+    }
+
+    await page.setViewportSize({ width: 1920, height: 1080 });
+    const full = await measureWidths();
+    if (Math.abs(full.width - 1920) > 1) {
+      errors.push(`Shell must fill a 1920 viewport, got ${full.width.toFixed(1)}`);
+    }
+
+    await page.setViewportSize({ width: 1366, height: 768 });
+    const small = await measureWidths();
+    if (Math.abs(small.width - 1366) > 1) {
+      errors.push(`Shell must fill a 1366 viewport, got ${small.width.toFixed(1)}`);
+    }
+    if (small.docScroll > small.docClient) {
+      errors.push(`Horizontal scroll at 1366x768: ${small.docScroll} > ${small.docClient}`);
+    }
+    if (small.paneScroll > small.paneClient) {
+      errors.push(`List pane scrolls sideways at 1366x768: ${small.paneScroll} > ${small.paneClient}`);
+    }
+    await page.setViewportSize({ width: 1280, height: 720 });
   } finally {
     await browser.close();
   }

@@ -13,7 +13,7 @@ use crate::ports::{PortInfo, PortSource};
 
 /// Bump this when the scan result shape or detection rules change in a way
 /// that would make a previously stored snapshot misleading.
-pub const SCANNER_VERSION: u32 = 10;
+pub const SCANNER_VERSION: u32 = 11;
 
 pub fn scan_cache_path() -> PathBuf {
     config_path().with_file_name("scan-cache.json")
@@ -64,6 +64,13 @@ pub fn config_fingerprint(config: &Config) -> String {
         "roots": roots,
         "patterns": patterns,
         "ahkPlugin": config.ahk_plugin,
+        "langNode": config.lang_node,
+        "langRust": config.lang_rust,
+        "langPython": config.lang_python,
+        "langDocker": config.lang_docker,
+        "langSwift": config.lang_swift,
+        "langGo": config.lang_go,
+        "scanGitOnly": config.scan_git_only,
         "configBridge": config.config_bridge,
         "bridgeOptInRoots": bridge_opt_in_roots,
         "bridgeOptInProjects": bridge_opt_in_projects,
@@ -86,6 +93,13 @@ fn fingerprints_compatible(stored: &str, current: &str) -> bool {
     stored.get("roots") == current.get("roots")
         && stored.get("patterns") == current.get("patterns")
         && stored.get("ahkPlugin") == current.get("ahkPlugin")
+        && stored.get("langNode") == current.get("langNode")
+        && stored.get("langRust") == current.get("langRust")
+        && stored.get("langPython") == current.get("langPython")
+        && stored.get("langDocker") == current.get("langDocker")
+        && stored.get("langSwift") == current.get("langSwift")
+        && stored.get("langGo") == current.get("langGo")
+        && stored.get("scanGitOnly") == current.get("scanGitOnly")
         && stored.get("configBridge") == current.get("configBridge")
         && stored.get("bridgeOptInRoots") == current.get("bridgeOptInRoots")
         && stored.get("bridgeOptInProjects") == current.get("bridgeOptInProjects")

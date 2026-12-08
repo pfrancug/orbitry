@@ -8,7 +8,6 @@ mod autostart;
 mod compose_parse;
 mod config;
 mod databases;
-mod docker;
 mod error;
 mod git;
 mod group;
@@ -24,7 +23,6 @@ mod process;
 mod scan;
 mod scan_cache;
 mod scripts;
-mod swift;
 mod util;
 mod warnings;
 
@@ -39,8 +37,11 @@ pub use autostart::{
 };
 pub use plugins::ahk::{ahk_status, AhkInterpreter, AhkStatus};
 pub use plugins::bridge::{bridge_status, export_cache, BridgeCacheEntry, BridgeStatus};
-pub use plugins::{plugin_registry, plugins_status, PluginDefinition, PluginStatus};
-pub use docker::{
+pub use plugins::{
+    plugin_registry, plugins_status, PluginDefinition, PluginRuntimeStatus, PluginStatus,
+    TechPluginStatus,
+};
+pub use plugins::docker::{
     compose_file_in, compose_logs, parse_compose_services, refresh_compose, run_compose_action,
     static_compose_projects, validate_compose_service, ComposeAction, ComposeProject,
     ComposeService,
@@ -50,8 +51,10 @@ pub use config::{
     paths_equal, save_config, AutostartApp, Config, ConfigBridgeMode, OpenInTargets, PortOverride,
     ScriptKind, ScriptPattern, ScriptScope,
 };
-pub use ai::detect_ai_dependencies;
-pub use databases::{detect_databases, DatabaseInfo, DatabaseSource};
+pub use ai::{detect_ai_dependencies, detect_ai_dependencies_from_inputs, AiDependencyInputs};
+pub use databases::{
+    detect_databases, detect_databases_with_inputs, DatabaseInfo, DatabaseInputs, DatabaseSource,
+};
 pub use error::{strip_absolute_paths, CoreError, CoreResult};
 pub use git::{find_git_root, GitInfo};
 pub use health::{check_health, HealthInfo, HealthStatus};

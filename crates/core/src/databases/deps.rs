@@ -1,37 +1,39 @@
 use super::*;
 
-pub fn collect_dependency_databases(dir: &Path, out: &mut Vec<DatabaseInfo>) {
+/// Dependency-signal databases from plugin-produced lists. Engine mapping
+/// stays here in core; the lists come from the enabled classifiers.
+pub fn collect_dependency_databases_from_inputs(inputs: &DatabaseInputs, out: &mut Vec<DatabaseInfo>) {
     let mut engines = BTreeSet::new();
-    if let Some(names) = read_js_dep_names(dir) {
-        for name in names {
-            if let Some(engine) = engine_from_js_dep(&name) {
+    if let Some(names) = &inputs.js_dep_names {
+        for name in names.iter() {
+            if let Some(engine) = engine_from_js_dep(name) {
                 engines.insert(engine.to_string());
             }
         }
     }
-    if let Some(names) = read_cargo_dep_names(dir) {
-        for name in names {
-            if let Some(engine) = engine_from_rust_dep(&name) {
+    if let Some(names) = &inputs.cargo_dep_names {
+        for name in names.iter() {
+            if let Some(engine) = engine_from_rust_dep(name) {
                 engines.insert(engine.to_string());
             }
         }
     }
-    if let Some(names) = read_python_dep_names(dir) {
-        for name in names {
-            if let Some(engine) = engine_from_python_dep(&name) {
+    if let Some(names) = &inputs.python_dep_names {
+        for name in names.iter() {
+            if let Some(engine) = engine_from_python_dep(name) {
                 engines.insert(engine.to_string());
             }
         }
     }
-    if let Some(names) = read_go_dep_names(dir) {
-        for name in names {
-            if let Some(engine) = engine_from_go_dep(&name) {
+    if let Some(names) = &inputs.go_dep_names {
+        for name in names.iter() {
+            if let Some(engine) = engine_from_go_dep(name) {
                 engines.insert(engine.to_string());
             }
         }
     }
-    for name in crate::swift::read_swift_dep_tokens(dir) {
-        if let Some(engine) = engine_from_swift_dep(&name) {
+    for name in &inputs.swift_dep_tokens {
+        if let Some(engine) = engine_from_swift_dep(name) {
             engines.insert(engine.to_string());
         }
     }
@@ -46,19 +48,6 @@ pub fn collect_dependency_databases(dir: &Path, out: &mut Vec<DatabaseInfo>) {
             size_bytes: None,
         });
     }
-}
-
-pub fn read_js_dep_names(dir: &Path) -> Option<Vec<String>> {
-    let data = crate::util::read_bytes_capped(dir.join("package.json"))?;
-    let data = crate::config::strip_bom(&data);
-    let value: serde_json::Value = serde_json::from_slice(data).ok()?;
-    let mut names = Vec::new();
-    for key in ["dependencies", "devDependencies", "peerDependencies", "optionalDependencies"] {
-        if let Some(map) = value.get(key).and_then(|v| v.as_object()) {
-            names.extend(map.keys().cloned());
-        }
-    }
-    Some(names)
 }
 
 pub fn engine_from_js_dep(name: &str) -> Option<&'static str> {
@@ -86,18 +75,6 @@ pub fn engine_from_js_dep(name: &str) -> Option<&'static str> {
     }
 }
 
-pub fn read_cargo_dep_names(dir: &Path) -> Option<Vec<String>> {
-    let text = crate::util::read_text_capped(dir.join("Cargo.toml"))?;
-    let value: toml::Value = text.parse().ok()?;
-    let mut names = Vec::new();
-    for section in ["dependencies", "dev-dependencies", "build-dependencies"] {
-        if let Some(table) = value.get(section).and_then(|v| v.as_table()) {
-            names.extend(table.keys().cloned());
-        }
-    }
-    Some(names)
-}
-
 pub fn engine_from_rust_dep(name: &str) -> Option<&'static str> {
     match name {
         "sqlx" | "diesel" | "sea-orm" | "rusqlite" | "sqlite" => {
@@ -116,51 +93,6 @@ pub fn engine_from_rust_dep(name: &str) -> Option<&'static str> {
     }
 }
 
-pub fn read_python_dep_names(dir: &Path) -> Option<Vec<String>> {
-    let mut names = Vec::new();
-    if let Some(text) = crate::util::read_text_capped(dir.join("pyproject.toml")) {
-        if let Ok(value) = text.parse::<toml::Value>() {
-            if let Some(project) = value.get("project") {
-                if let Some(deps) = project.get("dependencies").and_then(|v| v.as_array()) {
-                    for dep in deps {
-                        if let Some(s) = dep.as_str() {
-                            names.push(python_dep_name(s));
-                        }
-                    }
-                }
-            }
-            if let Some(poetry) = value.get("tool").and_then(|t| t.get("poetry")) {
-                if let Some(deps) = poetry.get("dependencies").and_then(|v| v.as_table()) {
-                    names.extend(deps.keys().cloned());
-                }
-            }
-        }
-    }
-    if let Some(text) = crate::util::read_text_capped(dir.join("requirements.txt")) {
-        for line in text.lines() {
-            let line = line.trim();
-            if line.is_empty() || line.starts_with('#') || line.starts_with('-') {
-                continue;
-            }
-            names.push(python_dep_name(line));
-        }
-    }
-    if names.is_empty() {
-        None
-    } else {
-        Some(names)
-    }
-}
-
-pub fn python_dep_name(spec: &str) -> String {
-    let base = spec
-        .split(['=', '<', '>', '!', '~', ';', '['])
-        .next()
-        .unwrap_or(spec)
-        .trim();
-    base.to_ascii_lowercase()
-}
-
 pub fn engine_from_python_dep(name: &str) -> Option<&'static str> {
     match name {
         "psycopg" | "psycopg2" | "psycopg2-binary" | "asyncpg" => Some("postgres"),
@@ -171,26 +103,6 @@ pub fn engine_from_python_dep(name: &str) -> Option<&'static str> {
         "aiosqlite" => Some("sqlite"),
         _ => None,
     }
-}
-
-pub fn read_go_dep_names(dir: &Path) -> Option<Vec<String>> {
-    let text = crate::util::read_text_capped(dir.join("go.mod"))?;
-    let mut names = Vec::new();
-    for line in text.lines() {
-        let line = line.trim();
-        if line.starts_with("require ") && !line.contains('(') {
-            let parts: Vec<&str> = line.split_whitespace().collect();
-            if parts.len() >= 2 {
-                names.push(parts[1].to_string());
-            }
-        } else if line.contains('/') && !line.starts_with("module ") && !line.starts_with("go ") {
-            let parts: Vec<&str> = line.split_whitespace().collect();
-            if !parts.is_empty() && parts[0].contains('/') {
-                names.push(parts[0].to_string());
-            }
-        }
-    }
-    Some(names)
 }
 
 pub fn engine_from_go_dep(name: &str) -> Option<&'static str> {
@@ -236,12 +148,12 @@ pub fn engine_from_swift_dep(name: &str) -> Option<&'static str> {
     None
 }
 
-pub fn collect_coredata_models(dir: &Path, out: &mut Vec<DatabaseInfo>) {
-    for path in crate::swift::find_xcdatamodeld(dir) {
+pub fn collect_coredata_models_from_paths(dir: &Path, model_paths: &[PathBuf], out: &mut Vec<DatabaseInfo>) {
+    for path in model_paths {
         let rel = path
             .strip_prefix(dir)
             .map(|p| display_path(p))
-            .unwrap_or_else(|_| display_path(&path))
+            .unwrap_or_else(|_| display_path(path))
             .replace('\\', "/");
         if out.iter().any(|item| {
             item.engine == "coredata" && item.path.as_deref() == Some(rel.as_str())

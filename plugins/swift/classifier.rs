@@ -1,4 +1,10 @@
-//! Swift / Apple project detection (SPM, Xcode, XcodeGen).
+// Swift / Apple project detection (SPM, Xcode, XcodeGen).
+//
+// This file is the plugin implementation and lives in `plugins/swift/`; it
+// is included into `crates/core/src/plugins/swift.rs` with `include!`, the
+// same embedding pattern the AutoHotkey plugin uses. The detection and
+// extraction logic below is the former `crates/core/src/swift.rs` moved
+// verbatim; `classify` at the end is the uniform detector entry point.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -280,4 +286,30 @@ mod tests {
         assert!(!is_xcodegen_spec(&other));
         let _ = fs::remove_dir_all(&dir);
     }
+}
+
+/// Everything the core scan needs from a Swift/Apple project.
+#[derive(Debug, Clone)]
+pub struct SwiftExtract {
+    pub name: Option<String>,
+    pub framework: &'static str,
+    /// Dependency/URL tokens feeding the core databases/AI services.
+    pub dep_tokens: Vec<String>,
+    /// Core Data model bundles feeding the core databases service.
+    pub model_paths: Vec<PathBuf>,
+}
+
+/// Classify one candidate directory (uniform detector entry point). Called
+/// by the generic core scan only when this plugin is enabled and a registry
+/// marker matched; a lone non-XcodeGen `project.yml` does not match.
+pub fn classify(dir: &Path) -> Option<SwiftExtract> {
+    if !is_swift_project(dir) {
+        return None;
+    }
+    Some(SwiftExtract {
+        name: read_package_swift_name(dir),
+        framework: swift_framework(dir),
+        dep_tokens: read_swift_dep_tokens(dir),
+        model_paths: find_xcdatamodeld(dir),
+    })
 }

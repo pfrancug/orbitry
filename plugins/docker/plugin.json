@@ -1,0 +1,15 @@
+{
+  "id": "docker",
+  "name": "Docker Compose projects",
+  "toggle": "langDocker",
+  "defaultEnabled": true,
+  "detection": {
+    "projectKind": "docker",
+    "markers": [
+      "docker-compose.yml",
+      "docker-compose.yaml",
+      "compose.yml",
+      "compose.yaml"
+    ]
+  }
+}

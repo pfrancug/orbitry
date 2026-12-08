@@ -1,6 +1,15 @@
-//! Docker Compose detection and actions. Orbitry works without Docker:
-//! compose files are still listed, and actions are disabled with an explanation
-//! when the Docker CLI is missing or not responding.
+// Docker Compose detection and actions. Orbitry works without Docker:
+// compose files are still listed, and actions are disabled with an explanation
+// when the Docker CLI is missing or not responding.
+//
+// This file is the Docker plugin implementation and lives in
+// `plugins/docker/`; it is included into `crates/core/src/plugins/docker.rs`
+// with `include!`, the same embedding pattern the AutoHotkey plugin uses.
+// Detection, service/port extraction, and the compose actions below are the
+// former `crates/core/src/docker.rs` moved verbatim, plus the compose
+// service-details parser formerly in `databases/compose.rs` (raw
+// name/image/ports; the core databases service still owns engine mapping).
+// The scan detector entry point is `classify` at the end of this file.
 
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -22,7 +31,7 @@ use crate::logpump::create_no_window_flags;
 
 use std::sync::Mutex;
 
-static DOCKER_CLI: Mutex<Option<(std::time::Instant, Result<String, CoreError>)>> =
+static DOCKER_CLI: Mutex<Option<(std::time::Instant, Result<DockerCliProbe, CoreError>)>> =
     Mutex::new(None);
 
 const CLI_TIMEOUT: Duration = Duration::from_secs(2);
@@ -394,7 +403,19 @@ fn split_ports(text: &str) -> Vec<String> {
         .collect()
 }
 
-fn cached_docker_cli() -> Option<Result<String, CoreError>> {
+/// One probed Docker CLI result, cached with the compose version and the
+/// daemon-reachability outcome so the synchronous plugins payload can
+/// read it without spawning anything itself.
+#[derive(Debug, Clone)]
+struct DockerCliProbe {
+    /// Detected command name: `docker` or `docker-compose`.
+    command: String,
+    version: Option<String>,
+    path: Option<String>,
+    daemon_reachable: bool,
+}
+
+fn cached_docker_probe() -> Option<Result<DockerCliProbe, CoreError>> {
     let Ok(guard) = DOCKER_CLI.lock() else {
         return None;
     };
@@ -411,26 +432,72 @@ fn cached_docker_cli() -> Option<Result<String, CoreError>> {
     }
 }
 
-fn store_docker_cli(result: Result<String, CoreError>) -> Result<String, CoreError> {
+fn store_docker_probe(result: Result<DockerCliProbe, CoreError>) -> Result<DockerCliProbe, CoreError> {
     if let Ok(mut guard) = DOCKER_CLI.lock() {
         *guard = Some((std::time::Instant::now(), result.clone()));
     }
     result
 }
 
-async fn detect_docker_cli() -> CoreResult<String> {
-    if let Some(cached) = cached_docker_cli() {
-        return cached;
-    }
-    if run_docker("docker", &["compose".into(), "version".into()], CLI_TIMEOUT)
+async fn docker_daemon_reachable() -> bool {
+    // Only ever called after a CLI was found; 2 s timeout (CLI_TIMEOUT).
+    run_docker("docker", &["info".into()], CLI_TIMEOUT)
         .await
         .is_ok()
-    {
-        return store_docker_cli(Ok("docker".into()));
+}
+
+fn docker_probe(command: &str, version_output: &str, daemon_reachable: bool) -> DockerCliProbe {
+    DockerCliProbe {
+        command: command.to_string(),
+        version: crate::plugins::runtime::parse_docker_compose_version(version_output),
+        path: crate::process::resolve_tool(command).map(|path| display_path(&path)),
+        daemon_reachable,
+    }
+}
+
+async fn detect_docker_probe() -> CoreResult<DockerCliProbe> {
+    if let Some(cached) = cached_docker_probe() {
+        return cached;
+    }
+    if let Ok(stdout) = run_docker("docker", &["compose".into(), "version".into()], CLI_TIMEOUT).await {
+        let daemon_reachable = docker_daemon_reachable().await;
+        return store_docker_probe(Ok(docker_probe("docker", &stdout, daemon_reachable)));
     }
     match run_docker("docker-compose", &["version".into()], CLI_TIMEOUT).await {
-        Ok(_) => store_docker_cli(Ok("docker-compose".into())),
-        Err(_) => store_docker_cli(Err(CoreError::message("Docker is not available"))),
+        Ok(stdout) => {
+            let daemon_reachable = docker_daemon_reachable().await;
+            store_docker_probe(Ok(docker_probe("docker-compose", &stdout, daemon_reachable)))
+        }
+        Err(_) => store_docker_probe(Err(CoreError::message("Docker is not available"))),
+    }
+}
+
+async fn detect_docker_cli() -> CoreResult<String> {
+    detect_docker_probe().await.map(|probe| probe.command)
+}
+
+/// Synchronous runtime entry for the plugins payload: reads only the
+/// refresher-warmed cache. A fresh cached probe yields the runtime
+/// (daemon failure → `detail: "daemon-unreachable"`); a cache miss or
+/// expired entry yields `None` — the payload then carries no `runtime`
+/// for docker, which the UI reads as "unknown", never as not detected.
+pub fn docker_runtime_cached() -> Option<crate::plugins::runtime::PluginRuntimeStatus> {
+    use crate::plugins::runtime::{docker_daemon_detail, PluginRuntimeStatus};
+    match cached_docker_probe()? {
+        Ok(probe) => Some(PluginRuntimeStatus {
+            tool: probe.command,
+            version: probe.version,
+            found: true,
+            path: probe.path,
+            detail: docker_daemon_detail(probe.daemon_reachable),
+        }),
+        Err(_) => Some(PluginRuntimeStatus {
+            tool: "docker".to_string(),
+            version: None,
+            found: false,
+            path: None,
+            detail: None,
+        }),
     }
 }
 
@@ -482,4 +549,224 @@ fn hidden_command(program: &str) -> Command {
     };
     cmd.stdin(Stdio::null());
     cmd
+}
+
+/// Raw compose service detail produced by this plugin for the core
+/// databases service (engine mapping stays in core).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ComposeServiceDetail {
+    pub name: String,
+    pub image: Option<String>,
+    pub ports: Vec<u16>,
+}
+
+/// Everything the core scan needs from a compose file.
+#[derive(Debug, Clone)]
+pub struct DockerExtract {
+    pub file: Option<PathBuf>,
+    pub file_name: String,
+    /// Framework value produced by this classifier (never a core literal).
+    pub framework: Option<String>,
+    pub service_details: Vec<ComposeServiceDetail>,
+}
+
+/// Classify one candidate directory (uniform detector entry point). Called
+/// by the generic core scan only when this plugin is enabled and a registry
+/// marker matched.
+pub fn classify(dir: &Path) -> Option<DockerExtract> {
+    let file = compose_file_in(dir);
+    let Some(file) = file else {
+        return Some(DockerExtract {
+            file: None,
+            file_name: String::new(),
+            framework: Some("docker".to_string()),
+            service_details: Vec::new(),
+        });
+    };
+    let file_name = file
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("compose.yml")
+        .to_string();
+    let text = crate::util::read_text_capped(&file).unwrap_or_default();
+    Some(DockerExtract {
+        service_details: parse_compose_service_details(&text),
+        file: Some(file),
+        file_name,
+        framework: Some("docker".to_string()),
+    })
+}
+
+/// Compose file name + raw service details under `dir`, if a compose file
+/// is present and readable (former `databases::compose` collection input).
+pub fn compose_service_details_in(dir: &Path) -> Option<(String, Vec<ComposeServiceDetail>)> {
+    let file = compose_file_in(dir)?;
+    let text = crate::util::read_text_capped(&file)?;
+    let file_name = file
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("compose.yml")
+        .to_string();
+    Some((file_name, parse_compose_service_details(&text)))
+}
+
+/// Raw service details (name/image/host ports) from compose text. The
+/// parser logic is the former `databases::compose::parse_compose_db_services`
+/// moved verbatim, minus the engine mapping (now core databases).
+pub fn parse_compose_service_details(text: &str) -> Vec<ComposeServiceDetail> {
+    let mut services = Vec::new();
+    let mut in_services = false;
+    let mut services_indent: Option<usize> = None;
+    let mut current: Option<ComposeServiceScratch> = None;
+
+    for raw in text.lines() {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        let indent = line_indent(raw);
+        if !in_services {
+            if trimmed == "services:" || trimmed.starts_with("services:") {
+                in_services = true;
+                services_indent = Some(indent);
+            }
+            continue;
+        }
+        let Some(base) = services_indent else {
+            continue;
+        };
+        if indent <= base && trimmed.ends_with(':') && !trimmed.starts_with("services:") {
+            break;
+        }
+        // New service key
+        if indent > base
+            && looks_like_service_key(trimmed)
+            && !is_compose_field(trimmed)
+            && trimmed.contains(':')
+            && !trimmed.starts_with('-')
+        {
+            if let Some(done) = current.take().map(finish_compose_detail) {
+                services.push(done);
+            }
+            if let Some(name) = service_key(trimmed) {
+                current = Some(ComposeServiceScratch {
+                    name,
+                    image: None,
+                    ports: Vec::new(),
+                    collecting_ports: false,
+                });
+            }
+            continue;
+        }
+        let Some(scratch) = current.as_mut() else {
+            continue;
+        };
+        let lower = trimmed.to_ascii_lowercase();
+        if lower.starts_with("image:") {
+            let value = trimmed.split_once(':').map(|(_, v)| v.trim()).unwrap_or("");
+            scratch.image = Some(value.trim_matches(['\'', '"']).to_string());
+        } else if lower.starts_with("- ") && scratch.collecting_ports {
+            if let Some(port) = host_port_from_compose_mapping(&trimmed[2..]) {
+                scratch.ports.push(port);
+            }
+        } else if lower.starts_with("ports:") {
+            scratch.collecting_ports = true;
+            // Inline: ports: ["5432:5432"]
+            if let Some(rest) = trimmed.split_once(':').map(|(_, v)| v.trim()) {
+                if rest.starts_with('[') {
+                    for part in rest.trim_matches(['[', ']']).split(',') {
+                        if let Some(port) = host_port_from_compose_mapping(part) {
+                            scratch.ports.push(port);
+                        }
+                    }
+                    scratch.collecting_ports = false;
+                } else if !rest.is_empty() {
+                    if let Some(port) = host_port_from_compose_mapping(rest) {
+                        scratch.ports.push(port);
+                    }
+                    scratch.collecting_ports = false;
+                }
+            }
+        } else if scratch.collecting_ports && !trimmed.starts_with('-') {
+            scratch.collecting_ports = false;
+        }
+    }
+    if let Some(done) = current.take().map(finish_compose_detail) {
+        services.push(done);
+    }
+    services
+}
+
+struct ComposeServiceScratch {
+    name: String,
+    image: Option<String>,
+    ports: Vec<u16>,
+    collecting_ports: bool,
+}
+
+fn finish_compose_detail(scratch: ComposeServiceScratch) -> ComposeServiceDetail {
+    ComposeServiceDetail {
+        name: scratch.name,
+        image: scratch.image,
+        ports: scratch.ports,
+    }
+}
+
+pub fn host_port_from_compose_mapping(raw: &str) -> Option<u16> {
+    let value = raw.trim().trim_matches(['\'', '"']);
+    // Long syntax: target: 5432 / published: 5432
+    if value.to_ascii_lowercase().starts_with("target:")
+        || value.to_ascii_lowercase().starts_with("published:")
+    {
+        return None;
+    }
+    // "5432:5432", "127.0.0.1:5432:5432", "5432"
+    let parts: Vec<&str> = value.split(':').collect();
+    match parts.as_slice() {
+        // host:hostPort:containerPort
+        [host, host_port, _container] => {
+            if is_local_host(host) || *host == "0.0.0.0" {
+                parse_compose_port(host_port)
+            } else {
+                None
+            }
+        }
+        // hostPort:containerPort
+        [host_port, _container]
+            if host_port.chars().all(|c| c.is_ascii_digit()) =>
+        {
+            parse_compose_port(host_port)
+        }
+        // host:hostPort (unusual but seen)
+        [host, host_port] if is_local_host(host) => parse_compose_port(host_port),
+        [port] => parse_compose_port(port),
+        _ => None,
+    }
+}
+
+fn parse_compose_port(value: &str) -> Option<u16> {
+    let trimmed = value.trim().trim_matches(['\'', '"']);
+    let digits: String = trimmed
+        .chars()
+        .take_while(|c| c.is_ascii_digit())
+        .collect();
+    let port: u16 = digits.parse().ok()?;
+    if port == 0 {
+        return None;
+    }
+    Some(port)
+}
+
+fn is_local_host(host: &str) -> bool {
+    let h = host.trim().trim_matches(['[', ']']).to_ascii_lowercase();
+    matches!(
+        h.as_str(),
+        "" | "localhost"
+            | "127.0.0.1"
+            | "0.0.0.0"
+            | "::1"
+            | "host.docker.internal"
+            | "docker.for.mac.localhost"
+            | "docker.for.win.localhost"
+    )
 }

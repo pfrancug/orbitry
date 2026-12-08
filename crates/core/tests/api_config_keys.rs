@@ -71,6 +71,13 @@ fn fully_populated_config() -> Config {
         },
         models_include_docs: true,
         ahk_plugin: false,
+        lang_node: false,
+        lang_rust: false,
+        lang_python: false,
+        lang_docker: false,
+        lang_swift: false,
+        lang_go: false,
+        scan_git_only: false,
         lan_access: true,
         lan_password_hash: "set-but-never-sent".to_string(),
     }

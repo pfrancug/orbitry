@@ -48,6 +48,22 @@ pub(crate) struct ConfigBody {
     /// AutoHotkey plugin toggle. Omitted keeps the saved value.
     #[serde(default)]
     ahk_plugin: Option<bool>,
+    /// Technology detector plugin toggles. Omitted keeps the saved values.
+    #[serde(default)]
+    lang_node: Option<bool>,
+    #[serde(default)]
+    lang_rust: Option<bool>,
+    #[serde(default)]
+    lang_python: Option<bool>,
+    #[serde(default)]
+    lang_docker: Option<bool>,
+    #[serde(default)]
+    lang_swift: Option<bool>,
+    #[serde(default)]
+    lang_go: Option<bool>,
+    /// Git-only discovery gate. Omitted keeps the saved value.
+    #[serde(default)]
+    scan_git_only: Option<bool>,
     /// LAN access toggle. Omitted keeps the saved value. Requires a password.
     #[serde(default)]
     lan_access: Option<bool>,
@@ -116,6 +132,13 @@ pub(crate) async fn put_config(
             .models_include_docs
             .unwrap_or(existing.models_include_docs),
         ahk_plugin: body.ahk_plugin.unwrap_or(existing.ahk_plugin),
+        lang_node: body.lang_node.unwrap_or(existing.lang_node),
+        lang_rust: body.lang_rust.unwrap_or(existing.lang_rust),
+        lang_python: body.lang_python.unwrap_or(existing.lang_python),
+        lang_docker: body.lang_docker.unwrap_or(existing.lang_docker),
+        lang_swift: body.lang_swift.unwrap_or(existing.lang_swift),
+        lang_go: body.lang_go.unwrap_or(existing.lang_go),
+        scan_git_only: body.scan_git_only.unwrap_or(existing.scan_git_only),
         lan_access: body.lan_access.unwrap_or(existing.lan_access),
         lan_password_hash: existing.lan_password_hash.clone(),
     };
@@ -169,6 +192,13 @@ pub(crate) async fn put_config(
         || config.bridge_opt_in_roots != existing.bridge_opt_in_roots
         || config.bridge_opt_in_projects != existing.bridge_opt_in_projects;
     let ahk_changed = config.ahk_plugin != existing.ahk_plugin;
+    let tech_plugins_changed = config.lang_node != existing.lang_node
+        || config.lang_rust != existing.lang_rust
+        || config.lang_python != existing.lang_python
+        || config.lang_docker != existing.lang_docker
+        || config.lang_swift != existing.lang_swift
+        || config.lang_go != existing.lang_go
+        || config.scan_git_only != existing.scan_git_only;
     let overrides_changed = config.port_overrides != existing.port_overrides;
     let models_docs_changed = config.models_include_docs != existing.models_include_docs;
     save_config(&state.config_path, &config).map_err(internal_core)?;
@@ -192,7 +222,7 @@ pub(crate) async fn put_config(
     if config.roots != existing.roots || models_docs_changed {
         start_models_scan(Arc::clone(&state));
     }
-    if roots_or_patterns_changed || bridge_changed || ahk_changed {
+    if roots_or_patterns_changed || bridge_changed || ahk_changed || tech_plugins_changed {
         start_scan(Arc::clone(&state));
     }
     if let Some(enabled) = body.start_with_system {

@@ -31,29 +31,6 @@ const JS_AI_PACKAGES: &[&str] = &[
     "langfuse",
 ];
 
-const PYTHON_AI_PACKAGES: &[&str] = &[
-    "openai",
-    "anthropic",
-    "langchain",
-    "langchain-core",
-    "langchain-openai",
-    "transformers",
-    "torch",
-    "torchvision",
-    "torchaudio",
-    "diffusers",
-    "accelerate",
-    "sentence-transformers",
-    "ollama",
-    "llama-cpp-python",
-    "llama_cpp",
-    "comfyui",
-    "safetensors",
-    "huggingface-hub",
-    "gradio",
-    "vllm",
-];
-
 const SWIFT_AI_PACKAGES: &[&str] = &[
     "mlx",
     "mlx-swift",
@@ -70,44 +47,61 @@ const SWIFT_AI_PACKAGES: &[&str] = &[
     "createml",
 ];
 
+/// Plugin-produced inputs for AI dependency detection. The JS/Swift
+/// package lists and rules below stay core; the Python name collection
+/// lives in the python plugin classifier.
+#[derive(Debug, Clone, Default)]
+pub struct AiDependencyInputs {
+    /// All JS dependency names (node plugin), when the manifest parsed.
+    pub js_dep_names: Option<Vec<String>>,
+    /// AI-filtered Python package names (python plugin classifier).
+    pub python_ai_names: Vec<String>,
+    /// Swift dependency/URL tokens (swift plugin).
+    pub swift_dep_tokens: Vec<String>,
+}
+
 /// Detect AI dependency / tooling names under a project directory.
 pub fn detect_ai_dependencies(dir: &Path) -> Vec<String> {
+    let inputs = AiDependencyInputs {
+        js_dep_names: crate::plugins::node::all_dep_names_in(dir),
+        python_ai_names: crate::plugins::python::ai_dependency_names_in(dir),
+        swift_dep_tokens: crate::plugins::swift::read_swift_dep_tokens(dir),
+    };
+    detect_ai_dependencies_from_inputs(dir, &inputs)
+}
+
+/// Same as [`detect_ai_dependencies`] but consuming plugin-produced inputs
+/// (the scan path: disabled plugins contribute nothing).
+pub fn detect_ai_dependencies_from_inputs(dir: &Path, inputs: &AiDependencyInputs) -> Vec<String> {
     let mut found = BTreeSet::new();
-    collect_js_ai(dir, &mut found);
-    collect_python_ai(dir, &mut found);
-    collect_swift_ai(dir, &mut found);
+    collect_js_ai_from_names(inputs.js_dep_names.as_deref(), &mut found);
+    for name in &inputs.python_ai_names {
+        found.insert(name.clone());
+    }
+    collect_swift_ai_from_tokens(&inputs.swift_dep_tokens, &mut found);
     collect_path_hints(dir, &mut found);
     found.into_iter().collect()
 }
 
-fn collect_swift_ai(dir: &Path, out: &mut BTreeSet<String>) {
-    for token in crate::swift::read_swift_dep_tokens(dir) {
+fn collect_swift_ai_from_tokens(tokens: &[String], out: &mut BTreeSet<String>) {
+    for token in tokens {
         let lower = token.to_ascii_lowercase();
         if SWIFT_AI_PACKAGES
             .iter()
             .any(|item| lower == *item || lower.contains(item))
         {
-            out.insert(token);
+            out.insert(token.clone());
         }
     }
 }
 
-fn collect_js_ai(dir: &Path, out: &mut BTreeSet<String>) {
-    let Some(data) = crate::util::read_bytes_capped(dir.join("package.json")) else {
+fn collect_js_ai_from_names(names: Option<&[String]>, out: &mut BTreeSet<String>) {
+    let Some(names) = names else {
         return;
     };
-    let data = crate::config::strip_bom(&data);
-    let Ok(value) = serde_json::from_slice::<serde_json::Value>(data) else {
-        return;
-    };
-    for key in ["dependencies", "devDependencies", "peerDependencies", "optionalDependencies"] {
-        let Some(map) = value.get(key).and_then(|v| v.as_object()) else {
-            continue;
-        };
-        for name in map.keys() {
-            if is_js_ai_package(name) {
-                out.insert(name.clone());
-            }
+    for name in names {
+        if is_js_ai_package(name) {
+            out.insert(name.clone());
         }
     }
 }
@@ -121,54 +115,6 @@ fn is_js_ai_package(name: &str) -> bool {
         || lower.starts_with("@anthropic-ai/")
         || lower.starts_with("@langchain/")
         || lower.starts_with("@huggingface/")
-}
-
-fn collect_python_ai(dir: &Path, out: &mut BTreeSet<String>) {
-    for file in ["requirements.txt", "requirements-dev.txt"] {
-        if let Some(text) = crate::util::read_text_capped(dir.join(file)) {
-            for line in text.lines() {
-                let pkg = python_req_name(line);
-                if let Some(pkg) = pkg {
-                    if is_python_ai_package(&pkg) {
-                        out.insert(pkg);
-                    }
-                }
-            }
-        }
-    }
-    if let Some(text) = crate::util::read_text_capped(dir.join("pyproject.toml")) {
-        let lower = text.to_ascii_lowercase();
-        for pkg in PYTHON_AI_PACKAGES {
-            // Cheap token search in pyproject bodies.
-            if lower.contains(&format!("\"{pkg}\""))
-                || lower.contains(&format!("'{pkg}'"))
-                || lower.contains(&format!("\n{pkg} "))
-                || lower.contains(&format!("\n{pkg}="))
-                || lower.contains(&format!("\n{pkg}\n"))
-            {
-                out.insert((*pkg).to_string());
-            }
-        }
-    }
-}
-
-fn python_req_name(line: &str) -> Option<String> {
-    let trimmed = line.trim();
-    if trimmed.is_empty() || trimmed.starts_with('#') || trimmed.starts_with('-') {
-        return None;
-    }
-    let token = trimmed
-        .split(['=', '>', '<', '!', ';', '[', ' ', '\t'])
-        .next()?
-        .trim();
-    if token.is_empty() {
-        return None;
-    }
-    Some(token.to_ascii_lowercase())
-}
-
-fn is_python_ai_package(name: &str) -> bool {
-    PYTHON_AI_PACKAGES.iter().any(|item| *item == name)
 }
 
 fn collect_path_hints(dir: &Path, out: &mut BTreeSet<String>) {

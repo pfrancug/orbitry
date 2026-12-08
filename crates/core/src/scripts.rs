@@ -304,35 +304,6 @@ pub fn has_any_dep(dep_names: &BTreeSet<String>, candidates: &[&str]) -> bool {
     candidates.iter().any(|dep| dep_names.contains(*dep))
 }
 
-pub fn guess_js_framework(dep_names: &BTreeSet<String>) -> Option<String> {
-    const ORDER: &[(&str, &str)] = &[
-        ("next", "next"),
-        ("nuxt", "nuxt"),
-        ("@remix-run/react", "remix"),
-        ("@sveltejs/kit", "sveltekit"),
-        ("astro", "astro"),
-        ("gatsby", "gatsby"),
-        ("vite", "vite"),
-        ("electron", "electron"),
-        ("@tauri-apps/api", "tauri"),
-        ("@nestjs/core", "nestjs"),
-        ("hono", "hono"),
-        ("fastify", "fastify"),
-        ("express", "express"),
-        ("@angular/core", "angular"),
-        ("vue", "vue"),
-        ("svelte", "svelte"),
-        ("react", "react"),
-        ("preact", "preact"),
-        ("solid-js", "solid"),
-    ];
-    ORDER
-        .iter()
-        .find(|(dep, _)| dep_names.contains(*dep))
-        .map(|(_, name)| (*name).to_string())
-}
-
-
 /// If `command` targets a workspace package (`-w`, `--workspace`, `--filter`,
 /// or `yarn workspace`), return that package name or relative path.
 pub fn workspace_target(command: &str) -> Option<String> {

@@ -34,3 +34,24 @@ pub(crate) fn apply_autostart_markers(scripts: &mut [DetectedScript]) {
         }
     }
 }
+
+/// Everything the core scan needs from this plugin's detector match.
+/// The framework value lives here, in the plugin classifier, never as a
+/// literal in the generic core scan.
+pub struct AhkExtract {
+    pub framework: Option<String>,
+}
+
+/// Classify one candidate directory (uniform detector entry point).
+/// Called by the generic core scan only when this plugin is enabled and
+/// its registry marker matched; the deeper availability/file checks stay
+/// here. Behavior is unchanged from the former inline scan checks.
+pub fn classify(dir: &Path, config: &Config) -> Option<AhkExtract> {
+    if ahk_active(config) && dir_has_ahk(dir) {
+        Some(AhkExtract {
+            framework: Some("autohotkey".to_string()),
+        })
+    } else {
+        None
+    }
+}

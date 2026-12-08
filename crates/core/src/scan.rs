@@ -1,20 +1,20 @@
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
 
 use crate::artifacts::{detect_build, has_node_modules, BuildInfo};
 use crate::config::{canonical, display_path, Config};
-use crate::ai::detect_ai_dependencies;
-use crate::databases::{detect_databases, DatabaseInfo};
+use crate::ai::{detect_ai_dependencies_from_inputs, AiDependencyInputs};
+use crate::databases::{detect_databases_with_inputs, DatabaseInfo, DatabaseInputs};
 use crate::git::{detect_git, GitInfo};
 use crate::ports::{apply_port_overrides, detect_static_ports, PortInfo};
-use crate::plugins::ahk::{ahk_active, apply_autostart_markers, detect_ahk_scripts, dir_has_ahk};
-use crate::scripts::{detect_scripts, guess_js_framework, DetectedScript};
-use crate::swift::{self, is_swift_project};
+use crate::plugins::ahk::{apply_autostart_markers, detect_ahk_scripts};
+use crate::plugins::{dispatch_detectors, plugin_registry, PluginDefinition};
+use crate::scripts::DetectedScript;
 
 const SKIP_DIRS: &[&str] = &[
     "node_modules",
@@ -70,35 +70,6 @@ pub struct Project {
     /// AI SDKs / tooling detected from manifests (optional; empty when none).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub ai_dependencies: Vec<String>,
-}
-
-#[derive(Debug, Deserialize)]
-struct PackageJson {
-    name: Option<String>,
-    version: Option<String>,
-    scripts: Option<BTreeMap<String, String>>,
-    workspaces: Option<Workspaces>,
-    dependencies: Option<BTreeMap<String, Value>>,
-    #[serde(rename = "devDependencies")]
-    dev_dependencies: Option<BTreeMap<String, Value>>,
-    #[serde(rename = "peerDependencies")]
-    peer_dependencies: Option<BTreeMap<String, Value>>,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(untagged)]
-enum Workspaces {
-    List(Vec<String>),
-    Object { packages: Option<Vec<String>> },
-}
-
-impl Workspaces {
-    fn patterns(&self) -> Vec<String> {
-        match self {
-            Workspaces::List(list) => list.clone(),
-            Workspaces::Object { packages } => packages.clone().unwrap_or_default(),
-        }
-    }
 }
 
 /// Two-phase scan progress, reported through a sink while [`scan`] runs.
@@ -284,11 +255,13 @@ pub fn scan(config: &Config) -> Vec<Project> {
 
 /// Same result as [`scan`], reporting two-phase progress to `sink`:
 /// continuous `catalogs` emissions while catalog directories are discovered,
-/// then `contents` emissions per fully processed catalog. The discovery pass
-/// mirrors the previous interleaved traversal (root / sorted children /
-/// lang-only workspace members, depth-first; bare-git root only when a root
-/// contributed no new project), and the contents pass calls the unchanged
-/// `inspect_project` in discovery order.
+/// then `contents` emissions per fully processed catalog. Discovery is
+/// git-only by default (`scan_git_only`): recursively every directory with
+/// a `.git` entry under a root (nested repos included), plus workspace
+/// members inside git projects. With the gate off it mirrors the previous
+/// interleaved traversal (root / sorted children / lang-only workspace
+/// members, depth-first; bare-git root only when a root contributed no new
+/// project). The contents pass calls `inspect_project` in discovery order.
 pub fn scan_with_progress<F>(config: &Config, sink: F) -> Vec<Project>
 where
     F: FnMut(&ScanProgress),
@@ -330,12 +303,32 @@ struct CatalogEntry {
     parent: Option<PathBuf>,
 }
 
+fn definitions() -> &'static Vec<PluginDefinition> {
+    static DEFS: OnceLock<Vec<PluginDefinition>> = OnceLock::new();
+    DEFS.get_or_init(plugin_registry)
+}
+
 fn discover_catalogs<F: FnMut(&ScanProgress)>(
     config: &Config,
     reporter: &mut ScanProgressReporter<F>,
 ) -> Vec<CatalogEntry> {
     let mut entries = Vec::new();
     let mut seen: HashSet<String> = HashSet::new();
+    if config.scan_git_only {
+        // Default discovery: candidate project directories are ONLY
+        // directories containing a `.git` entry (directory or file, covering
+        // worktrees/submodules) under the configured roots. Nested `.git`
+        // roots are separate candidates; workspace members inside a git
+        // project are added by `discover_into` as before.
+        for root in &config.roots {
+            let root = PathBuf::from(root);
+            if !root.exists() {
+                continue;
+            }
+            walk_git_candidates(&root, config, &mut seen, &mut entries, reporter);
+        }
+        return entries;
+    }
     for root in &config.roots {
         let root = PathBuf::from(root);
         if !root.exists() {
@@ -373,6 +366,34 @@ fn discover_catalogs<F: FnMut(&ScanProgress)>(
     entries
 }
 
+/// Recursive git-only candidate walk: every directory with a `.git` entry
+/// becomes a candidate (via `discover_into`, which also expands workspace
+/// members); the walk continues below candidates so nested `.git` roots
+/// are separate candidates of their own.
+fn walk_git_candidates<F: FnMut(&ScanProgress)>(
+    dir: &Path,
+    config: &Config,
+    seen: &mut HashSet<String>,
+    entries: &mut Vec<CatalogEntry>,
+    reporter: &mut ScanProgressReporter<F>,
+) {
+    if dir.join(".git").exists() {
+        discover_into(dir, None, config, seen, entries, reporter);
+    }
+    let Ok(entries_dir) = fs::read_dir(dir) else {
+        return;
+    };
+    let mut children: Vec<PathBuf> = entries_dir
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| path.is_dir() && !should_skip(path))
+        .collect();
+    children.sort();
+    for child in children {
+        walk_git_candidates(&child, config, seen, entries, reporter);
+    }
+}
+
 fn discover_into<F: FnMut(&ScanProgress)>(
     dir: &Path,
     parent: Option<PathBuf>,
@@ -391,10 +412,10 @@ fn discover_into<F: FnMut(&ScanProgress)>(
     if !seen.insert(display_path(&canonical(dir))) {
         return;
     }
-    let package_path = dir.join("package.json");
-    if package_path.exists() {
-        let members = workspace_members(dir, &package_path);
-        for member in members {
+    // Workspace members are a node-plugin extraction; when the node
+    // detector is disabled its members are not expanded.
+    if config.lang_node {
+        for member in crate::plugins::node::workspace_member_dirs(dir) {
             if member == dir {
                 continue;
             }
@@ -433,28 +454,13 @@ fn collect_one(
 
 fn inspect_project(dir: &Path, parent: Option<String>, config: &Config) -> Option<Project> {
     let path = display_path(&canonical(dir));
-    let package_path = dir.join("package.json");
-    let has_js = package_path.exists();
-    let has_rust = dir.join("Cargo.toml").exists();
-    let has_python = dir.join("pyproject.toml").exists() || dir.join("requirements.txt").exists();
-    let has_go = dir.join("go.mod").exists();
-    let has_docker = dir.join("docker-compose.yml").exists()
-        || dir.join("docker-compose.yaml").exists()
-        || dir.join("compose.yml").exists()
-        || dir.join("compose.yaml").exists();
-    let has_ahk = ahk_active(config) && dir_has_ahk(dir);
-    let has_swift = is_swift_project(dir);
-    let has_git_only = is_git_only_project(dir, config);
+    let results = dispatch_detectors(definitions(), dir, config);
+    let has_js = results.node.is_some();
+    // Core generic fallback: a `.git` directory no enabled detector
+    // matched (bare checkout, or every matching detector disabled).
+    let has_git_fallback = dir.join(".git").exists() && results.matched_count() == 0;
 
-    if !has_js
-        && !has_rust
-        && !has_python
-        && !has_go
-        && !has_docker
-        && !has_ahk
-        && !has_swift
-        && !has_git_only
-    {
+    if results.matched_count() == 0 && !has_git_fallback {
         return None;
     }
 
@@ -462,64 +468,43 @@ fn inspect_project(dir: &Path, parent: Option<String>, config: &Config) -> Optio
     let mut version = None;
     let mut scripts = Vec::new();
     let mut framework = None;
-    let language_count = [
-        has_js, has_rust, has_python, has_go, has_docker, has_ahk, has_swift,
-    ]
-    .into_iter()
-    .filter(|v| *v)
-    .count();
-    let mut kind = if language_count > 1 {
-        ProjectKind::Mixed
-    } else if has_js {
-        ProjectKind::Javascript
-    } else if has_rust {
-        ProjectKind::Rust
-    } else if has_python {
-        ProjectKind::Python
-    } else if has_go {
-        ProjectKind::Go
-    } else if has_docker {
-        ProjectKind::Docker
-    } else if has_ahk {
-        ProjectKind::Ahk
-    } else if has_swift {
-        ProjectKind::Swift
-    } else {
-        ProjectKind::Generic
-    };
-
-    if has_js {
-        if let Some(pkg) = read_package(&package_path) {
-            if let Some(pkg_name) = pkg.name.filter(|s| !s.is_empty()) {
-                name = pkg_name;
-            }
-            version = pkg.version;
-            let mut dep_names = BTreeSet::new();
-            for source in [
-                pkg.dependencies.as_ref(),
-                pkg.dev_dependencies.as_ref(),
-                pkg.peer_dependencies.as_ref(),
-            ]
-            .into_iter()
-            .flatten()
-            {
-                dep_names.extend(source.keys().cloned());
-            }
-            let script_pairs: Vec<(String, String)> =
-                pkg.scripts.unwrap_or_default().into_iter().collect();
-            scripts = detect_scripts(&script_pairs, &config.script_patterns, dir, &dep_names);
-            framework = guess_js_framework(&dep_names);
+    // Kind rule (registry-driven, decision site): collect the distinct
+    // `projectKind` values declared by the matched detectors, in registry
+    // order. Exactly one distinct kind yields that kind, mapped from the
+    // registry data by `project_kind_from_registry`; more than one
+    // distinct kind yields Mixed (HEAD parity: `language_count > 1 =>
+    // Mixed` -- a multi-technology folder is Mixed, never
+    // first-match-wins); no match yields the core Generic git fallback.
+    let mut distinct_kinds: Vec<&str> = Vec::new();
+    for definition in &results.matched {
+        let declared = definition.project_kind.as_str();
+        if !declared.is_empty() && !distinct_kinds.contains(&declared) {
+            distinct_kinds.push(declared);
         }
     }
+    let kind = match distinct_kinds.len() {
+        1 => crate::plugins::project_kind_from_registry(distinct_kinds[0])
+            .unwrap_or(ProjectKind::Generic),
+        0 => ProjectKind::Generic,
+        _ => ProjectKind::Mixed,
+    };
+    // Application order below preserves the pre-refactor
+    // name/version/framework/scripts precedence exactly (parity).
 
-    if has_ahk {
+    if let Some(node) = &results.node {
+        if let Some(pkg_name) = &node.name {
+            name = pkg_name.clone();
+        }
+        version = node.version.clone();
+        scripts = node.scripts.clone();
+        framework = node.framework.clone();
+    }
+
+    if let Some(ahk) = &results.ahk {
         let existing: Vec<String> = scripts.iter().map(|script| script.name.clone()).collect();
         scripts.extend(detect_ahk_scripts(dir, &existing));
         if framework.is_none() {
-            framework = Some("autohotkey".to_string());
-        }
-        if has_js || has_rust || has_python || has_go || has_swift {
-            kind = ProjectKind::Mixed;
+            framework = ahk.framework.clone();
         }
     }
 
@@ -531,52 +516,91 @@ fn inspect_project(dir: &Path, parent: Option<String>, config: &Config) -> Optio
         apply_autostart_markers(&mut scripts);
     }
 
-    if has_swift {
-        if let Some(pkg_name) = swift::read_package_swift_name(dir) {
+    if let Some(swift) = &results.swift {
+        if let Some(pkg_name) = &swift.name {
             if !has_js {
-                name = pkg_name;
+                name = pkg_name.clone();
             }
         }
         if framework.is_none() {
-            framework = Some(swift::swift_framework(dir).to_string());
-        } else {
-            kind = ProjectKind::Mixed;
+            framework = Some(swift.framework.to_string());
         }
     }
 
     if framework.is_none() {
-        if has_rust {
-            if let Some((cargo_name, cargo_version)) = read_cargo_package(dir) {
+        if let Some(rust) = &results.rust {
+            if let Some((cargo_name, cargo_version)) = &rust.name_version {
                 if !has_js {
-                    name = cargo_name;
-                    version = cargo_version.or(version);
+                    name = cargo_name.clone();
+                    version = cargo_version.clone().or(version);
+                    framework = rust.framework.clone();
                 }
-                framework = Some("rust".to_string());
             } else if !has_js {
-                framework = Some("rust".to_string());
+                framework = rust.framework.clone();
             }
-        } else if has_python {
-            if let Some((py_name, py_version)) = read_pyproject(dir) {
-                name = py_name;
-                version = py_version.or(version);
+        } else if let Some(python) = &results.python {
+            if let Some((py_name, py_version)) = &python.name_version {
+                name = py_name.clone();
+                version = py_version.clone().or(version);
             }
-            framework = Some("python".to_string());
-        } else if has_go {
-            if let Some(module) = read_go_module(dir) {
-                name = module.rsplit('/').next().unwrap_or(&module).to_string();
+            framework = python.framework.clone();
+        } else if let Some(go) = &results.go {
+            if let Some(module) = &go.module {
+                name = module.rsplit('/').next().unwrap_or(module).to_string();
             }
-            framework = Some("go".to_string());
-        } else if has_docker {
-            framework = Some("docker".to_string());
+            framework = go.framework.clone();
+        } else if let Some(docker) = &results.docker {
+            framework = docker.framework.clone();
         }
-    } else if has_rust || has_python || has_go {
-        // Swift mixing is handled above when a JS framework was already set.
-        kind = ProjectKind::Mixed;
     }
 
     let ports = detect_static_ports(dir, &scripts, None, framework.as_deref());
-    let databases = detect_databases(dir);
-    let ai_dependencies = detect_ai_dependencies(dir);
+    // Databases stay a core cross-technology service consuming the
+    // plugin-produced dependency lists / swift tokens / compose services
+    // from the ENABLED detectors above (plus core env/prisma/sqlite
+    // signals inside `detect_databases_with_inputs`).
+    let db_inputs = DatabaseInputs {
+        js_dep_names: results
+            .node
+            .as_ref()
+            .and_then(|node| node.all_dep_names.clone()),
+        cargo_dep_names: results.rust.as_ref().and_then(|rust| rust.dep_names.clone()),
+        python_dep_names: results
+            .python
+            .as_ref()
+            .and_then(|python| python.dep_names.clone()),
+        go_dep_names: results
+            .go
+            .as_ref()
+            .and_then(|go| go.dep_names.clone()),
+        swift_dep_tokens: results
+            .swift
+            .as_ref()
+            .map(|swift| swift.dep_tokens.clone())
+            .unwrap_or_default(),
+        swift_model_paths: results
+            .swift
+            .as_ref()
+            .map(|swift| swift.model_paths.clone())
+            .unwrap_or_default(),
+        compose: results.docker.as_ref().and_then(|docker| {
+            docker
+                .file
+                .as_ref()
+                .map(|_| (docker.file_name.clone(), docker.service_details.clone()))
+        }),
+    };
+    let databases = detect_databases_with_inputs(dir, &db_inputs);
+    let ai_inputs = AiDependencyInputs {
+        js_dep_names: db_inputs.js_dep_names.clone(),
+        python_ai_names: results
+            .python
+            .as_ref()
+            .map(|python| python.ai_dep_names.clone())
+            .unwrap_or_default(),
+        swift_dep_tokens: db_inputs.swift_dep_tokens.clone(),
+    };
+    let ai_dependencies = detect_ai_dependencies_from_inputs(dir, &ai_inputs);
     Some(Project {
         id: path.clone(),
         path,
@@ -595,19 +619,10 @@ fn inspect_project(dir: &Path, parent: Option<String>, config: &Config) -> Optio
     })
 }
 
-/// Manifest / language project (not bare-git fallback).
+/// Manifest / language project (not bare-git fallback): any ENABLED
+/// registry detector matches (uniform dispatch in `plugins/mod.rs`).
 fn is_language_project(dir: &Path, config: &Config) -> bool {
-    dir.join("package.json").exists()
-        || dir.join("Cargo.toml").exists()
-        || dir.join("pyproject.toml").exists()
-        || dir.join("requirements.txt").exists()
-        || dir.join("go.mod").exists()
-        || dir.join("docker-compose.yml").exists()
-        || dir.join("docker-compose.yaml").exists()
-        || dir.join("compose.yml").exists()
-        || dir.join("compose.yaml").exists()
-        || (ahk_active(config) && dir_has_ahk(dir))
-        || is_swift_project(dir)
+    crate::plugins::any_detector_matches(definitions(), dir, config)
 }
 
 fn is_git_only_project(dir: &Path, config: &Config) -> bool {
@@ -619,142 +634,309 @@ fn is_project(dir: &Path, config: &Config) -> bool {
     is_language_project(dir, config) || is_git_only_project(dir, config)
 }
 
-fn should_skip(path: &Path) -> bool {
+pub(crate) fn should_skip(path: &Path) -> bool {
     let Some(name) = path.file_name().and_then(|s| s.to_str()) else {
         return true;
     };
     name.starts_with('.') || SKIP_DIRS.iter().any(|skip| *skip == name)
 }
 
-fn folder_name(dir: &Path) -> String {
+pub(crate) fn folder_name(dir: &Path) -> String {
     dir.file_name()
         .and_then(|s| s.to_str())
         .unwrap_or("project")
         .to_string()
 }
 
-fn read_package(path: &Path) -> Option<PackageJson> {
-    let data = crate::util::read_bytes_capped(path)?;
-    let data = crate::config::strip_bom(&data);
-    serde_json::from_slice(data).ok()
-}
 
-fn workspace_members(dir: &Path, package_path: &Path) -> Vec<PathBuf> {
-    let mut patterns = Vec::new();
-    if let Some(pkg) = read_package(package_path) {
-        if let Some(workspaces) = pkg.workspaces {
-            patterns.extend(workspaces.patterns());
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    static COUNTER: AtomicUsize = AtomicUsize::new(0);
+
+    fn temp_root(name: &str) -> PathBuf {
+        let n = COUNTER.fetch_add(1, Ordering::SeqCst);
+        let dir = std::env::temp_dir().join(format!(
+            "orbitry-scan-test-{}-{name}-{n}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn write(dir: &Path, rel: &str, content: &str) {
+        let path = dir.join(rel);
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent).unwrap();
+        }
+        fs::write(path, content).unwrap();
+    }
+
+    fn git_marker(dir: &Path) {
+        fs::create_dir_all(dir.join(".git")).unwrap();
+    }
+
+    fn config_for(root: &Path) -> Config {
+        Config {
+            roots: vec![root.to_string_lossy().into_owned()],
+            ..Config::default()
         }
     }
-    if dir.join("apps").is_dir() && !patterns.iter().any(|p| p == "apps/*" || p == "apps/*/") {
-        patterns.push("apps/*".to_string());
-    }
-    let mut members = Vec::new();
-    for pattern in patterns {
-        members.extend(expand_glob(dir, &pattern));
-    }
-    members.sort();
-    members.dedup();
-    members
-}
 
-fn expand_glob(root: &Path, pattern: &str) -> Vec<PathBuf> {
-    let pattern = pattern.replace('\\', "/").trim_end_matches('/').to_string();
-    if pattern.is_empty() {
-        return Vec::new();
+    fn by_name<'a>(projects: &'a [Project], name: &str) -> Option<&'a Project> {
+        projects.iter().find(|project| project.name == name)
     }
-    let parts: Vec<&str> = pattern.split('/').collect();
-    let mut current = vec![root.to_path_buf()];
-    for part in parts {
-        let mut next = Vec::new();
-        for dir in current {
-            if part == "*" {
-                if let Ok(entries) = fs::read_dir(&dir) {
-                    for entry in entries.flatten() {
-                        let path = entry.path();
-                        if path.is_dir() && !should_skip(&path) {
-                            next.push(path);
-                        }
-                    }
-                }
-            } else if part == "**" {
-                // Keep it simple: treat as a single-level star, plus the directory itself.
-                next.push(dir.clone());
-                if let Ok(entries) = fs::read_dir(&dir) {
-                    for entry in entries.flatten() {
-                        let path = entry.path();
-                        if path.is_dir() && !should_skip(&path) {
-                            next.push(path);
-                        }
-                    }
-                }
-            } else {
-                let child = dir.join(part);
-                if child.exists() {
-                    next.push(child);
-                }
-            }
-        }
-        current = next;
-    }
-    current
-}
 
-fn read_cargo_package(dir: &Path) -> Option<(String, Option<String>)> {
-    let text = crate::util::read_text_capped(dir.join("Cargo.toml"))?;
-    let value: toml::Value = text.parse().ok()?;
-    // Workspace roots may not have [package]; prefer [package], else folder name.
-    if let Some(package) = value.get("package") {
-        let name = package.get("name")?.as_str()?.to_string();
-        let version = package
-            .get("version")
-            .and_then(|v| v.as_str())
-            .map(ToString::to_string);
-        return Some((name, version));
+    #[test]
+    fn git_only_default_skips_non_git_marker_dir() {
+        let root = temp_root("git-only-skip");
+        write(
+            &root.join("plain"),
+            "package.json",
+            r#"{"name":"plain","scripts":{"dev":"vite"},"dependencies":{"vite":"1"}}"#,
+        );
+        let git_dir = root.join("real");
+        git_marker(&git_dir);
+        write(
+            &git_dir,
+            "package.json",
+            r#"{"name":"real","version":"1.2.3","scripts":{"dev":"vite dev"},"devDependencies":{"@sveltejs/kit":"1"}}"#,
+        );
+        let projects = scan(&config_for(&root));
+        assert!(by_name(&projects, "plain").is_none(), "non-git dir must be skipped by default: {projects:?}");
+        let real = by_name(&projects, "real").expect("git project discovered");
+        assert_eq!(real.kind, ProjectKind::Javascript);
+        assert_eq!(real.framework.as_deref(), Some("sveltekit"));
+        assert_eq!(real.version.as_deref(), Some("1.2.3"));
+        assert_eq!(real.scripts.len(), 1);
+        assert_eq!(real.scripts[0].kind, crate::ScriptKind::Dev);
+        let _ = fs::remove_dir_all(&root);
     }
-    if value.get("workspace").is_some() {
-        return Some((folder_name(dir), None));
-    }
-    None
-}
 
-fn read_pyproject(dir: &Path) -> Option<(String, Option<String>)> {
-    let text = crate::util::read_text_capped(dir.join("pyproject.toml"))?;
-    let value: toml::Value = text.parse().ok()?;
-    if let Some(project) = value.get("project") {
-        let name = project
-            .get("name")
-            .and_then(|v| v.as_str())
-            .map(ToString::to_string)
-            .unwrap_or_else(|| folder_name(dir));
-        let version = project
-            .get("version")
-            .and_then(|v| v.as_str())
-            .map(ToString::to_string);
-        return Some((name, version));
+    #[test]
+    fn git_only_nested_repo_is_own_candidate() {
+        let root = temp_root("git-only-nested");
+        let outer = root.join("outer");
+        git_marker(&outer);
+        write(&outer, "package.json", r#"{"name":"outer","scripts":{"dev":"vite"}}"#);
+        let inner = outer.join("inner");
+        git_marker(&inner);
+        write(&inner, "Cargo.toml", "[package]\nname = \"inner\"\nversion = \"0.1.0\"\n");
+        let projects = scan(&config_for(&root));
+        let outer_p = by_name(&projects, "outer").expect("outer discovered");
+        assert_eq!(outer_p.kind, ProjectKind::Javascript);
+        let inner_p = by_name(&projects, "inner").expect("nested git repo is its own candidate");
+        assert_eq!(inner_p.kind, ProjectKind::Rust);
+        assert_eq!(inner_p.framework.as_deref(), Some("rust"));
+        let _ = fs::remove_dir_all(&root);
     }
-    if let Some(poetry) = value.get("tool").and_then(|t| t.get("poetry")) {
-        let name = poetry
-            .get("name")
-            .and_then(|v| v.as_str())
-            .map(ToString::to_string)
-            .unwrap_or_else(|| folder_name(dir));
-        let version = poetry
-            .get("version")
-            .and_then(|v| v.as_str())
-            .map(ToString::to_string);
-        return Some((name, version));
-    }
-    None
-}
 
-fn read_go_module(dir: &Path) -> Option<String> {
-    let text = crate::util::read_text_capped(dir.join("go.mod"))?;
-    for line in text.lines() {
-        let line = line.trim();
-        if let Some(module) = line.strip_prefix("module ") {
-            return Some(module.trim().to_string());
-        }
+    #[test]
+    fn scan_git_only_false_restores_marker_discovery() {
+        let root = temp_root("marker-mode");
+        write(
+            &root.join("plain"),
+            "package.json",
+            r#"{"name":"plain","scripts":{"dev":"vite"}}"#,
+        );
+        let mut config = config_for(&root);
+        config.scan_git_only = false;
+        let projects = scan(&config);
+        assert!(by_name(&projects, "plain").is_some(), "marker mode discovers non-git project");
+        let _ = fs::remove_dir_all(&root);
     }
-    None
+
+    #[test]
+    fn disabled_node_detector_falls_back_to_generic() {
+        let root = temp_root("node-disabled");
+        let dir = root.join("only-js");
+        git_marker(&dir);
+        write(
+            &dir,
+            "package.json",
+            r#"{"name":"only-js","scripts":{"dev":"vite"},"dependencies":{"pg":"1"}}"#,
+        );
+        let mut config = config_for(&root);
+        config.lang_node = false;
+        let projects = scan(&config);
+        let project = by_name(&projects, "only-js").expect("git fallback project");
+        assert_eq!(project.kind, ProjectKind::Generic);
+        assert!(project.framework.is_none());
+        assert!(project.scripts.is_empty());
+        assert!(project.databases.is_empty(), "disabled node contributes no dependency databases");
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn mixed_and_workspace_parity_inside_git_project() {
+        let root = temp_root("parity");
+        let mono = root.join("mono");
+        git_marker(&mono);
+        write(
+            &mono,
+            "package.json",
+            r#"{"name":"mono","workspaces":["packages/*"],"scripts":{"dev":"vite dev"},"devDependencies":{"@sveltejs/kit":"1","pg":"1"}}"#,
+        );
+        write(&mono, "Cargo.toml", "[package]\nname = \"mono-rs\"\nversion = \"0.2.0\"\n");
+        write(
+            &mono.join("packages/liba"),
+            "package.json",
+            r#"{"name":"liba","scripts":{"build":"tsc"}}"#,
+        );
+        let projects = scan(&config_for(&root));
+        let mono_p = by_name(&projects, "mono").expect("mono discovered");
+        assert_eq!(mono_p.kind, ProjectKind::Mixed);
+        assert_eq!(mono_p.framework.as_deref(), Some("sveltekit"));
+        assert!(mono_p.databases.iter().any(|db| db.engine == "postgres"), "pg dep feeds core databases: {:?}", mono_p.databases);
+        let liba = by_name(&projects, "liba").expect("workspace member discovered inside git project");
+        assert_eq!(liba.kind, ProjectKind::Javascript);
+        assert!(liba.parent.is_some(), "workspace member keeps parent");
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn registry_order_dispatch_exercised() {
+        let root = temp_root("dispatch-order");
+        let dir = root.join("multi");
+        git_marker(&dir);
+        write(&dir, "package.json", r#"{"name":"multi","scripts":{"dev":"vite"}}"#);
+        write(&dir, "Cargo.toml", "[package]\nname = \"multi-rs\"\nversion = \"0.1.0\"\n");
+        write(&dir, "go.mod", "module example.com/multi\n");
+        let config = config_for(&root);
+        let outcomes = dispatch_detectors(definitions(), &dir, &config);
+        let matched_ids: Vec<&str> = outcomes
+            .matched
+            .iter()
+            .map(|definition| definition.id.as_str())
+            .collect();
+        assert_eq!(matched_ids, ["node", "rust", "go"], "dispatch must follow registry order");
+        let matched_kinds: Vec<&str> = outcomes
+            .matched
+            .iter()
+            .map(|definition| definition.project_kind.as_str())
+            .collect();
+        assert_eq!(matched_kinds, ["javascript", "rust", "go"]);
+        assert!(crate::plugins::any_detector_matches(definitions(), &dir, &config));
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn project_kind_consumed_mixed_rust_python() {
+        let root = temp_root("kind-mixed");
+        let dir = root.join("mixproj");
+        git_marker(&dir);
+        write(&dir, "Cargo.toml", "[package]\nname = \"mixrs\"\nversion = \"0.1.0\"\n");
+        write(&dir, "pyproject.toml", "[project]\nname = \"mixpy\"\nversion = \"0.2.0\"\n");
+        let projects = scan(&config_for(&root));
+        let project = by_name(&projects, "mixrs").expect("mixed rust+python project discovered");
+        assert_eq!(project.kind, ProjectKind::Mixed, "two distinct registry kinds yield Mixed");
+        assert_eq!(project.framework.as_deref(), Some("rust"));
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn go_project_detected_as_go_kind() {
+        let root = temp_root("go-kind");
+        let dir = root.join("goproj");
+        git_marker(&dir);
+        write(
+            &dir,
+            "go.mod",
+            "module example.com/demo\n\ngo 1.22\n\nrequire github.com/lib/pq v1.0\n",
+        );
+        let projects = scan(&config_for(&root));
+        let project = by_name(&projects, "demo").expect("go project discovered by module name");
+        assert_eq!(project.kind, ProjectKind::Go);
+        assert_eq!(project.framework.as_deref(), Some("go"));
+        assert!(project.databases.iter().any(|db| db.engine == "postgres"), "go dep feeds core databases: {:?}", project.databases);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn lang_go_disabled_falls_back_generic_and_next() {
+        let root = temp_root("go-disabled");
+        let only = root.join("only-go");
+        git_marker(&only);
+        write(&only, "go.mod", "module example.com/onlygo\n");
+        let both = root.join("go-rust");
+        git_marker(&both);
+        write(&both, "go.mod", "module example.com/both\n");
+        write(&both, "Cargo.toml", "[package]\nname = \"gorust\"\nversion = \"0.3.0\"\n");
+        let mut config = config_for(&root);
+        config.lang_go = false;
+        let projects = scan(&config);
+        let only_p = by_name(&projects, "only-go").expect("git fallback project when go detector disabled");
+        assert_eq!(only_p.kind, ProjectKind::Generic);
+        assert!(only_p.framework.is_none());
+        let both_p = by_name(&projects, "gorust").expect("next matching detector wins when go disabled");
+        assert_eq!(both_p.kind, ProjectKind::Rust);
+        assert_eq!(both_p.framework.as_deref(), Some("rust"));
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn empty_registry_dispatches_nothing() {
+        let root = temp_root("empty-registry");
+        let dir = root.join("bare");
+        git_marker(&dir);
+        write(&dir, "Cargo.toml", "[package]\nname = \"bare\"\nversion = \"0.1.0\"\n");
+        let config = config_for(&root);
+        let outcomes = dispatch_detectors(&[], &dir, &config);
+        assert_eq!(outcomes.matched_count(), 0, "an empty registry matches nothing");
+        assert!(outcomes.node.is_none());
+        assert!(outcomes.rust.is_none());
+        assert!(outcomes.go.is_none());
+        assert!(!crate::plugins::any_detector_matches(&[], &dir, &config));
+        // No declared kind means the core Generic fallback, never a panic.
+        assert!(crate::plugins::project_kind_from_registry("").is_none());
+        assert!(crate::plugins::project_kind_from_registry("unknown-tech").is_none());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn disabled_node_does_not_expand_workspace_members() {
+        let root = temp_root("node-workspaces-off");
+        let mono = root.join("mono");
+        git_marker(&mono);
+        write(
+            &mono,
+            "package.json",
+            r#"{"name":"mono","workspaces":["packages/*"],"scripts":{"dev":"vite"}}"#,
+        );
+        write(
+            &mono.join("packages/liba"),
+            "package.json",
+            r#"{"name":"liba","scripts":{"build":"tsc"}}"#,
+        );
+        let mut config = config_for(&root);
+        config.lang_node = false;
+        let projects = scan(&config);
+        let mono_p = by_name(&projects, "mono").expect("git fallback keeps the root");
+        assert_eq!(mono_p.kind, ProjectKind::Generic);
+        assert!(
+            by_name(&projects, "liba").is_none(),
+            "workspace members are a node-plugin extraction; disabled node must not expand them: {projects:?}"
+        );
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn swift_project_via_registry_markers() {
+        let root = temp_root("swift-markers");
+        let dir = root.join("swiftapp");
+        git_marker(&dir);
+        write(
+            &dir,
+            "Package.swift",
+            "// swift-tools-version: 5.9\nimport PackageDescription\nlet package = Package(\nname: \"DemoSwift\",\ntargets: []\n)\n",
+        );
+        let projects = scan(&config_for(&root));
+        let project = by_name(&projects, "DemoSwift").expect("swift project discovered");
+        assert_eq!(project.kind, ProjectKind::Swift);
+        assert_eq!(project.framework.as_deref(), Some("swift"));
+        let _ = fs::remove_dir_all(&root);
+    }
 }

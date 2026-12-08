@@ -10,9 +10,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use crate::compose_parse::{is_known_compose_field, line_indent, looks_like_yaml_key, yaml_key};
 use crate::config::display_path;
-use crate::docker::compose_file_in;
 
 mod types;
 mod env;

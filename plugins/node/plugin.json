@@ -1,0 +1,12 @@
+{
+  "id": "node",
+  "name": "Node.js projects",
+  "toggle": "langNode",
+  "defaultEnabled": true,
+  "detection": {
+    "projectKind": "javascript",
+    "markers": [
+      "package.json"
+    ]
+  }
+}

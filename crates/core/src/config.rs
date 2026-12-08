@@ -242,6 +242,27 @@ pub struct Config {
     /// the default. On non-Windows hosts the plugin stays unavailable.
     #[serde(default = "default_true", skip_serializing_if = "is_true")]
     pub ahk_plugin: bool,
+    /// Technology detector plugins (`plugins/<id>/`). Each defaults to
+    /// enabled; older configs omit them and keep the defaults. Disabling a
+    /// detector means its classifier does not run during scan (see
+    /// `plugins/mod.rs` for the exact fallback semantics).
+    #[serde(default = "default_true", skip_serializing_if = "is_true")]
+    pub lang_node: bool,
+    #[serde(default = "default_true", skip_serializing_if = "is_true")]
+    pub lang_rust: bool,
+    #[serde(default = "default_true", skip_serializing_if = "is_true")]
+    pub lang_python: bool,
+    #[serde(default = "default_true", skip_serializing_if = "is_true")]
+    pub lang_docker: bool,
+    #[serde(default = "default_true", skip_serializing_if = "is_true")]
+    pub lang_swift: bool,
+    #[serde(default = "default_true", skip_serializing_if = "is_true")]
+    pub lang_go: bool,
+    /// Git-only discovery gate. Default true; older configs omit it and load
+    /// as true (only directories with a `.git` entry under a root are
+    /// candidates). Setting it false restores marker-based discovery.
+    #[serde(default = "default_true", skip_serializing_if = "is_true")]
+    pub scan_git_only: bool,
     /// When true, the HTTP server should bind on all interfaces so the LAN can
     /// reach the dashboard. Requires a LAN password. Older configs omit it
     /// (treated as false — loopback only). Present from 0.16.0.
@@ -271,6 +292,13 @@ impl Default for Config {
             open_in: OpenInTargets::default(),
             models_include_docs: false,
             ahk_plugin: true,
+            lang_node: true,
+            lang_rust: true,
+            lang_python: true,
+            lang_docker: true,
+            lang_swift: true,
+            lang_go: true,
+            scan_git_only: true,
             lan_access: false,
             lan_password_hash: String::new(),
         }

@@ -1,0 +1,12 @@
+{
+  "id": "rust",
+  "name": "Rust projects",
+  "toggle": "langRust",
+  "defaultEnabled": true,
+  "detection": {
+    "projectKind": "rust",
+    "markers": [
+      "Cargo.toml"
+    ]
+  }
+}

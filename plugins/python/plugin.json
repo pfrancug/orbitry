@@ -1,0 +1,14 @@
+{
+  "id": "python",
+  "name": "Python projects",
+  "toggle": "langPython",
+  "defaultEnabled": true,
+  "detection": {
+    "projectKind": "python",
+    "markers": [
+      "pyproject.toml",
+      "requirements.txt",
+      "setup.py"
+    ]
+  }
+}

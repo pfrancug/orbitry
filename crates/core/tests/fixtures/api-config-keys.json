@@ -16,11 +16,18 @@
   "lanPasswordSet",
   "lanRestartRequired",
   "lanUrls",
+  "langDocker",
+  "langGo",
+  "langNode",
+  "langPython",
+  "langRust",
+  "langSwift",
   "logLimitMb",
   "modelsIncludeDocs",
   "openIn",
   "plugins",
   "portOverrides",
   "roots",
+  "scanGitOnly",
   "scriptPatterns"
 ]

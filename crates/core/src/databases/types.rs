@@ -91,15 +91,53 @@ impl DatabaseInfo {
     }
 }
 
+/// Inputs produced by the enabled technology plugins for one project.
+/// The databases service is a core cross-technology service: it consumes
+/// these plugin-produced dependency lists / swift tokens / compose
+/// services and owns the engine mapping. Core env/Prisma/SQLite-file
+/// signals are read directly and are not part of this struct.
+#[derive(Debug, Clone, Default)]
+pub struct DatabaseInputs {
+    pub js_dep_names: Option<Vec<String>>,
+    pub cargo_dep_names: Option<Vec<String>>,
+    pub python_dep_names: Option<Vec<String>>,
+    pub go_dep_names: Option<Vec<String>>,
+    pub swift_dep_tokens: Vec<String>,
+    pub swift_model_paths: Vec<PathBuf>,
+    pub compose: Option<(String, Vec<crate::plugins::docker::ComposeServiceDetail>)>,
+}
+
+impl DatabaseInputs {
+    /// HEAD-equivalent collection straight from disk via the plugin
+    /// classifiers (legacy `detect_databases` path).
+    pub fn from_dir(dir: &Path) -> Self {
+        Self {
+            js_dep_names: crate::plugins::node::all_dep_names_in(dir),
+            cargo_dep_names: crate::plugins::rust::dep_names_in(dir),
+            python_dep_names: crate::plugins::python::dep_names_in(dir),
+            go_dep_names: crate::plugins::go::dep_names_in(dir),
+            swift_dep_tokens: crate::plugins::swift::read_swift_dep_tokens(dir),
+            swift_model_paths: crate::plugins::swift::find_xcdatamodeld(dir),
+            compose: crate::plugins::docker::compose_service_details_in(dir),
+        }
+    }
+}
+
 /// Detect local databases under a project directory. Fast and side-effect free.
 pub fn detect_databases(dir: &Path) -> Vec<DatabaseInfo> {
+    detect_databases_with_inputs(dir, &DatabaseInputs::from_dir(dir))
+}
+
+/// Same as [`detect_databases`] but consuming plugin-produced inputs
+/// (the scan path: disabled plugins contribute nothing).
+pub fn detect_databases_with_inputs(dir: &Path, inputs: &DatabaseInputs) -> Vec<DatabaseInfo> {
     let mut found = Vec::new();
     collect_env_databases(dir, &mut found);
     collect_prisma_databases(dir, &mut found);
-    collect_compose_databases(dir, &mut found);
-    collect_dependency_databases(dir, &mut found);
+    collect_compose_databases_from_inputs(&inputs.compose, &mut found);
+    collect_dependency_databases_from_inputs(inputs, &mut found);
     collect_sqlite_files(dir, &mut found);
-    collect_coredata_models(dir, &mut found);
+    collect_coredata_models_from_paths(dir, &inputs.swift_model_paths, &mut found);
     let mut merged = merge_databases(found);
     attach_file_sizes(dir, &mut merged);
     merged

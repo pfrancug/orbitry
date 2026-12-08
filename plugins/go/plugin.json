@@ -1,0 +1,12 @@
+{
+  "id": "go",
+  "name": "Go projects",
+  "toggle": "langGo",
+  "defaultEnabled": true,
+  "detection": {
+    "projectKind": "go",
+    "markers": [
+      "go.mod"
+    ]
+  }
+}

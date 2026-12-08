@@ -1,0 +1,15 @@
+{
+  "id": "swift",
+  "name": "Swift projects",
+  "toggle": "langSwift",
+  "defaultEnabled": true,
+  "detection": {
+    "projectKind": "swift",
+    "markers": [
+      "Package.swift",
+      "project.yml",
+      "*.xcodeproj",
+      "*.xcworkspace"
+    ]
+  }
+}

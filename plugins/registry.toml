@@ -40,3 +40,82 @@ kind = "native"
 configKey = "ahkPlugin"
 windowsOnly = true
 directory = "ahk"
+projectKind = "ahk"
+markers = ["*.ahk"]
+
+# Technology detector plugins. Same registry shape as above, plus a
+# detection declaration the generic core scan consumes:
+# - projectKind: the `ProjectKind` this detector yields when it matches alone.
+# - markers: plain file names that must exist in a candidate directory, or
+#   `*.ext` globs matched against directory entries. The per-plugin
+#   classifier (`plugins/<id>/classifier.rs`, embedded into core the ahk
+#   way) still verifies/extracts; markers only gate the dispatch.
+# Disabling a plugin (its `configKey` off) means its detector does not run:
+# the project falls back to the next matching plugin or to the core generic
+# git fallback. The generic kind itself is a core fallback, not a plugin.
+
+[[plugin]]
+id = "node"
+uiId = "node"
+labelKey = "settings.plugin.langNode"
+kind = "native"
+configKey = "langNode"
+windowsOnly = false
+directory = "node"
+projectKind = "javascript"
+markers = ["package.json"]
+
+[[plugin]]
+id = "rust"
+uiId = "rust"
+labelKey = "settings.plugin.langRust"
+kind = "native"
+configKey = "langRust"
+windowsOnly = false
+directory = "rust"
+projectKind = "rust"
+markers = ["Cargo.toml"]
+
+[[plugin]]
+id = "python"
+uiId = "python"
+labelKey = "settings.plugin.langPython"
+kind = "native"
+configKey = "langPython"
+windowsOnly = false
+directory = "python"
+projectKind = "python"
+markers = ["pyproject.toml", "requirements.txt", "setup.py"]
+
+[[plugin]]
+id = "docker"
+uiId = "docker"
+labelKey = "settings.plugin.langDocker"
+kind = "native"
+configKey = "langDocker"
+windowsOnly = false
+directory = "docker"
+projectKind = "docker"
+markers = ["docker-compose.yml", "docker-compose.yaml", "compose.yml", "compose.yaml"]
+
+[[plugin]]
+id = "swift"
+uiId = "swift"
+labelKey = "settings.plugin.langSwift"
+kind = "native"
+configKey = "langSwift"
+windowsOnly = false
+directory = "swift"
+projectKind = "swift"
+markers = ["Package.swift", "project.yml", "*.xcodeproj", "*.xcworkspace"]
+
+[[plugin]]
+id = "go"
+uiId = "go"
+labelKey = "settings.plugin.langGo"
+kind = "native"
+configKey = "langGo"
+windowsOnly = false
+directory = "go"
+projectKind = "go"
+markers = ["go.mod"]

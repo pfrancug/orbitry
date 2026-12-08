@@ -17,10 +17,13 @@ key as hex, last 32 bytes of the DER public key); a mismatch fails the
 release before anything is signed or published, so a rotated or wrong
 CI secret can never ship a release that pinned clients would refuse.
 
-When the variable is unset/empty the script prints a notice and exits 0
-without signing: releases stay publishable in the documented legacy
-unsigned mode until the one-time key ceremony is done
-(docs/update-signing.md). This script never generates key material.
+When the variable is unset/empty and no pinned key is configured, the
+script prints a notice and exits 0 without signing: releases stay
+publishable in the documented legacy unsigned mode until the one-time
+key ceremony is done (docs/update-signing.md). When a pinned key is
+present, a missing/empty secret instead fails the release before
+anything is published, because pinned clients would refuse unsigned
+checksums. This script never generates key material.
 """
 
 import os
@@ -116,6 +119,16 @@ def main(argv):
 
     secret = os.environ.get(SECRET_ENV, "").strip()
     if not secret:
+        if pinned_pubkey_hex() is not None:
+            print(
+                f"sign-checksums: {SECRET_ENV} is not set but a pinned public "
+                "key is present in plugins/update-pubkey.hex; refusing to "
+                "publish UNSIGNED checksums (pinned clients would refuse "
+                "them). See docs/update-signing.md for the one-time key "
+                "ceremony.",
+                file=sys.stderr,
+            )
+            return 1
         print(
             f"sign-checksums: {SECRET_ENV} is not set; "
             "publishing UNSIGNED checksums (legacy mode). "

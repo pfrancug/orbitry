@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.18.1] - 2026-12-08
+
+### Fixed
+
+- In-app updates work again: downloading a release asset no longer fails after GitHub redirects to its current download host `*.githubusercontent.com`. Builds on 0.17.0 and 0.18.0 could not install 0.18.0 and need this build installed manually once; from 0.18.1 the in-app update works.
+
+### Added
+
+- Every published release is now checked end to end: each asset is downloaded through the same public path the updater uses, its SHA-256 is compared with `SHA256SUMS.txt`, and the final download host must be one the updater accepts. A broken download now fails the release instead of reaching users.
+
 ## [0.18.0] - 2026-12-08
 
 ### Added

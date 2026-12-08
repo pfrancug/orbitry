@@ -223,10 +223,11 @@ async fn serve(
     };
     if let Some(err) = auth.load_error() {
         eprintln!("orbitry: sessions: {err}");
-        startup_warnings.push(corrupt_warning(
+        // Friendly message only: the load error can carry raw Serde parse
+        // detail, which stays in the log above and must not reach the UI.
+        startup_warnings.push(corrupt_warning_friendly(
             "corrupt_sessions",
             "Saved sign-in sessions could not be loaded; you may need to sign in again.",
-            &err,
         ));
     }
     let (scan_progress_tx, _) = broadcast::channel(64);
@@ -447,11 +448,20 @@ const CORRUPT_CONFIG_MESSAGE: &str = "Config file could not be loaded. Orbitry i
 /// otherwise leak through the API. The full error is logged server-side
 /// at the load sites.
 fn corrupt_warning(code: &str, message: &str, err: &CoreError) -> Warning {
+    let mut warning = corrupt_warning_friendly(code, message);
+    warning.hint = Some(err.client_message());
+    warning
+}
+
+/// Build the dashboard warning for a present-but-unreadable data file
+/// without any error-detail hint. Used where the underlying error can
+/// carry raw parse detail that must stay in the server log only.
+fn corrupt_warning_friendly(code: &str, message: &str) -> Warning {
     Warning {
         code: code.to_string(),
         severity: WarningSeverity::Error,
         message: message.to_string(),
-        hint: Some(err.client_message()),
+        hint: None,
         port: None,
         run_id: None,
         part_id: None,

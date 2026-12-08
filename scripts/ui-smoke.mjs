@@ -60,6 +60,41 @@ const scanDiff = {
   changed: [],
 };
 
+// Representative warnings served identically by /api/projects and /api/runs
+// (the real server merges the same inventory/data warnings into both), so
+// the Overview Problems KPI must dedupe them, not count them twice. One
+// project warning, one conflicting-run warning, and one corrupt_* data
+// warning with no project/part identity.
+const mockWarnings = [
+  {
+    code: "port_conflict",
+    severity: "error",
+    message: "Port 5173 is used by web and server at the same time.",
+    hint: "Stop one of the apps or give each a unique port.",
+    port: 5173,
+    runId: "run-demo-dev",
+    partId: "demo-app/web",
+    partName: "web",
+    project: "demo-app",
+  },
+  {
+    code: "expected_port_missing",
+    severity: "warning",
+    message: "Configured port 8080 is not listening on inventory-api.",
+    hint: "The process may still be starting, or another service took the port.",
+    port: 8080,
+    partId: "inventory-api",
+    partName: "inventory-api",
+    project: "inventory-api",
+  },
+  {
+    code: "corrupt_sessions",
+    severity: "error",
+    message: "Saved sign-in sessions could not be loaded; you may need to sign in again.",
+    hint: "sessions file could not be parsed",
+  },
+];
+
 const models = [];
 for (let i = 0; i < 24; i += 1) {
   models.push({
@@ -457,7 +492,7 @@ const mocks = {
         ],
       },
     ],
-    warnings: [],
+    warnings: mockWarnings,
     scan: {
       state: "fresh",
       stale: false,
@@ -513,8 +548,45 @@ const mocks = {
         ports: [],
         health: { status: "unknown", url: null, checkedAt: null },
       },
+      {
+        id: "run-inventory-dev-failed",
+        partId: "inventory-api",
+        partName: "inventory-api",
+        partPath: "/path/to/projects/inventory-api",
+        script: "dev",
+        command: "cargo run",
+        cwd: "/path/to/projects/inventory-api",
+        pid: null,
+        status: "failed",
+        exitCode: 1,
+        startedAt: Date.now() - 180_000,
+        endedAt: Date.now() - 150_000,
+        ports: [],
+        health: { status: "unknown", url: null, checkedAt: null },
+      },
+      {
+        id: "run-analytics-server-healthfail",
+        partId: "analytics-pipeline-service/server",
+        partName: "server",
+        partPath: "/path/to/projects/analytics-pipeline-service/server",
+        script: "dev",
+        command: "npm run dev",
+        cwd: "/path/to/projects/analytics-pipeline-service/server",
+        pid: 5151,
+        status: "running",
+        exitCode: null,
+        startedAt: Date.now() - 90_000,
+        endedAt: null,
+        ports: [],
+        health: {
+          status: "fail",
+          url: "http://127.0.0.1:8080",
+          checkedAt: Date.now() - 5_000,
+          ports: [{ port: 8080, status: "fail", url: "http://127.0.0.1:8080" }],
+        },
+      },
     ],
-    warnings: [],
+    warnings: mockWarnings,
   },
   "GET /api/version": { current: "0.6.0", latest: "0.6.0", updateAvailable: false, dev: true },
   "GET /api/update/status": { current: "0.6.0", latest: "0.6.0", updateAvailable: false, dev: true },
@@ -892,6 +964,213 @@ async function runSmoke(base) {
     } else {
       const statusCol = await page.locator(".section .run-table.compact thead th", { hasText: /Status|Stan/i }).count();
       if (statusCol) errors.push("recently-used table should not show a status column");
+    }
+
+    // Regression: a running script belongs only in Running processes, not
+    // also in Recently used. Seed localStorage the way the launch stamps do
+    // (running demo-app/web dev at its run startedAt, stopped demo-app/web
+    // build from the exited mock run), reload, and assert the two lists
+    // coexist without overlap: dev stays only in the running table, build
+    // still shows in Recently used.
+    await page.evaluate(() => {
+      const now = Date.now();
+      localStorage.setItem(
+        "orbitry.recent",
+        JSON.stringify([
+          { partId: "demo-app/web", partName: "web", groupName: "demo-app", script: "dev", at: now - 60_000 },
+          { partId: "demo-app/web", partName: "web", groupName: "demo-app", script: "build", at: now - 120_000 },
+        ]),
+      );
+    });
+    await page.goto(`${base}/`, { waitUntil: "networkidle" });
+    await page.waitForSelector(".run-table.compact tbody tr", { timeout: 10_000 });
+    const cellTexts = (rows) =>
+      rows.map((row) => [...row.querySelectorAll("td")].map((cell) => (cell.textContent || "").replace(/\s+/g, " ").trim()));
+    const runningRows = await page.locator(".run-table:not(.compact) tbody tr").evaluateAll(cellTexts);
+    const recentRows = await page.locator(".run-table.compact tbody tr").evaluateAll(cellTexts);
+    // Columns: project | app | script | ...
+    if (!runningRows.some((row) => row[2] === "dev")) {
+      errors.push("overview running table missing running demo-app/web dev (precondition for recently-used exclusion)");
+    }
+    if (recentRows.some((row) => row[2] === "dev" && /web/.test(row[1] || ""))) {
+      errors.push("running demo-app/web dev also appears in Recently used table while running");
+    }
+    if (!recentRows.some((row) => row[2] === "build")) {
+      errors.push("stopped demo-app/web build missing from Recently used while dev is running");
+    }
+
+    // Regression: the Overview Problems KPI opens a detail listing EVERY
+    // counted problem — deduped issue warnings (served by both payloads)
+    // plus the failed run and the health-fail run — grouped by project,
+    // with the corrupt_* warning naming the corrupt store. Count in the
+    // KPI, the popover header, and the listed items must all match.
+    const expectedProblems = mockWarnings.length + 1 + 1; // + failed run, + health-fail run
+    const kpiCountText = await page.locator("button[data-problems-kpi] b").innerText().catch(() => "");
+    if (Number(kpiCountText) !== expectedProblems) {
+      errors.push(`overview Problems KPI count ${kpiCountText} !== expected ${expectedProblems}`);
+    }
+    await page.locator("button[data-problems-kpi]").click();
+    await page.waitForSelector("[data-problem-item]", { timeout: 10_000 });
+    const problemItems = await page
+      .locator("[data-problem-item]")
+      .evaluateAll((els) => els.map((el) => (el.textContent || "").replace(/\s+/g, " ").trim()));
+    if (problemItems.length !== expectedProblems) {
+      errors.push(`problems detail lists ${problemItems.length} items, KPI counted ${expectedProblems}`);
+    }
+    const popCountText = await page.locator("[data-problems-count]").innerText().catch(() => "");
+    if (Number(popCountText) !== expectedProblems) {
+      errors.push(`problems popover header count ${popCountText} !== expected ${expectedProblems}`);
+    }
+    const problemGroupLabels = await page
+      .locator("[data-problem-group]")
+      .evaluateAll((els) => els.map((el) => el.getAttribute("data-problem-group") || ""));
+    for (const label of ["demo-app", "inventory-api", "Orbitry data"]) {
+      if (!problemGroupLabels.includes(label)) {
+        errors.push(`problems detail missing group for ${label} (groups: ${problemGroupLabels.join(", ")})`);
+      }
+    }
+    const allProblemText = problemItems.join("\n");
+    for (const needle of [
+      "Port 5173 is used by web and server at the same time.",
+      "Stop one of the apps or give each a unique port.",
+      "Configured port 8080 is not listening on inventory-api.",
+      "inventory-api · dev failed",
+      "health check failed",
+      "Sign-in sessions",
+      "Saved sign-in sessions could not be loaded",
+    ]) {
+      if (!allProblemText.includes(needle)) {
+        errors.push(`problems detail missing "${needle}"`);
+      }
+    }
+    if (!(await page.locator("#overview-problems-popover", { hasText: "Still present" }).count())) {
+      errors.push("problems detail missing still-present/latest-state line");
+    }
+    await page.keyboard.press("Escape");
+    await page.waitForSelector("#overview-problems-popover", { state: "detached", timeout: 10_000 }).catch(() => {
+      errors.push("problems popover did not close on Escape");
+    });
+    const focusBackOnKpi = await page.evaluate(() => {
+      const el = document.activeElement;
+      return Boolean(el?.hasAttribute?.("data-problems-kpi"));
+    });
+    if (!focusBackOnKpi) errors.push("Escape from problems popover did not return focus to the KPI");
+
+    // Regression (B1): an ignored project is muted on the Problems KPI too.
+    // Seed a project with a failed run AND a health-fail run, prove the
+    // fixture is live (both counted while not ignored), then mute it through
+    // config and assert the count drops back and the popover lists nothing of
+    // it — the ignore list must not leak through the run-derived items.
+    const mutedProjects = mocks["GET /api/projects"];
+    const mutedRuns = mocks["GET /api/runs"];
+    const mutedRunIds = ["run-muted-lab-failed", "run-muted-lab-healthfail"];
+    mutedProjects.groups.push({
+      id: "muted-lab",
+      path: "/path/to/projects/muted-lab",
+      name: "muted-lab",
+      folder: "muted-lab",
+      version: "0.1.0",
+      kind: "node",
+      framework: null,
+      git: { branch: "main", commit: "cafe999", dirty: false },
+      build: { built: false, dir: null, stale: false, lastBuiltAt: null },
+      nodeModules: true,
+      parts: [
+        part({
+          id: "muted-lab/api",
+          name: "api",
+          path: "/path/to/projects/muted-lab",
+          role: "be",
+          kind: "node",
+          framework: null,
+          scripts: [
+            { name: "dev", kind: "dev", scope: "be", command: "npm run dev", cwd: "/path/to/projects/muted-lab" },
+          ],
+        }),
+      ],
+    });
+    mutedRuns.runs.push(
+      {
+        id: mutedRunIds[0],
+        partId: "muted-lab/api",
+        partName: "api",
+        partPath: "/path/to/projects/muted-lab",
+        script: "dev",
+        command: "npm run dev",
+        cwd: "/path/to/projects/muted-lab",
+        pid: null,
+        status: "failed",
+        exitCode: 1,
+        startedAt: Date.now() - 240_000,
+        endedAt: Date.now() - 200_000,
+        ports: [],
+        health: { status: "unknown", url: null, checkedAt: null },
+      },
+      {
+        id: mutedRunIds[1],
+        partId: "muted-lab/api",
+        partName: "api",
+        partPath: "/path/to/projects/muted-lab",
+        script: "dev",
+        command: "npm run dev",
+        cwd: "/path/to/projects/muted-lab",
+        pid: 6161,
+        status: "running",
+        exitCode: null,
+        startedAt: Date.now() - 120_000,
+        endedAt: null,
+        ports: [],
+        health: { status: "fail", url: "http://127.0.0.1:9090", checkedAt: Date.now() - 5_000, ports: [] },
+      },
+    );
+    try {
+      // Fixture liveness: while the project is not ignored it contributes the
+      // failed run and the health-fail run to the count.
+      await page.goto(`${base}/`, { waitUntil: "networkidle" });
+      await page.waitForSelector("button[data-problems-kpi] b", { timeout: 10_000 });
+      const liveCountText = await page.locator("button[data-problems-kpi] b").innerText();
+      if (Number(liveCountText) !== expectedProblems + 2) {
+        errors.push(
+          `ignored-project fixture not live: KPI count ${liveCountText} !== ${expectedProblems + 2} before ignoring muted-lab`,
+        );
+      }
+
+      configState.ignoredProjects = ["muted-lab"];
+      await page.goto(`${base}/`, { waitUntil: "networkidle" });
+      await page.waitForSelector("button[data-problems-kpi] b", { timeout: 10_000 });
+      const mutedCountText = await page.locator("button[data-problems-kpi] b").innerText();
+      if (Number(mutedCountText) !== expectedProblems) {
+        errors.push(
+          `ignored project still counted in Problems KPI: ${mutedCountText} !== ${expectedProblems}`,
+        );
+      }
+      await page.locator("button[data-problems-kpi]").click();
+      await page.waitForSelector("[data-problem-item]", { timeout: 10_000 });
+      const mutedItems = await page
+        .locator("[data-problem-item]")
+        .evaluateAll((els) => els.map((el) => (el.textContent || "").replace(/\s+/g, " ").trim()));
+      if (mutedItems.length !== expectedProblems) {
+        errors.push(
+          `problems detail lists ${mutedItems.length} items with an ignored project, expected ${expectedProblems}`,
+        );
+      }
+      if (mutedItems.some((text) => text.includes("muted-lab"))) {
+        errors.push("problems detail lists a row of the ignored project muted-lab");
+      }
+      const mutedGroups = await page
+        .locator("[data-problem-group]")
+        .evaluateAll((els) => els.map((el) => el.getAttribute("data-problem-group") || ""));
+      if (mutedGroups.includes("muted-lab")) {
+        errors.push(`problems detail shows a group for the ignored project (groups: ${mutedGroups.join(", ")})`);
+      }
+      await page.keyboard.press("Escape");
+      await page.waitForSelector("#overview-problems-popover", { state: "detached", timeout: 10_000 }).catch(() => {
+        errors.push("problems popover did not close on Escape after the ignored-project case");
+      });
+    } finally {
+      configState.ignoredProjects = [];
+      mutedProjects.groups = mutedProjects.groups.filter((group) => group.id !== "muted-lab");
+      mutedRuns.runs = mutedRuns.runs.filter((run) => !mutedRunIds.includes(run.id));
     }
 
     await page.goto(`${base}/models`, { waitUntil: "networkidle" });

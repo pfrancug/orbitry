@@ -25,12 +25,13 @@ export {
   dedupeWarnings,
   groupWarnings,
   issueWarnings,
+  problemItems,
   warningCountLabel,
   warningSummaryLabel,
   warningsForPart,
   warningsForRun,
 } from "./format/warnings";
-export type { WarningGroup } from "./format/warnings";
+export type { ProblemItem, ProblemSource, WarningGroup } from "./format/warnings";
 export {
   allScripts,
   defaultAutostartScript,

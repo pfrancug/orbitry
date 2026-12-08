@@ -8,7 +8,6 @@
     formatUptime,
     groupNameFor,
     healthLabel,
-    issueWarnings,
     partTitle,
     warningsForRun,
   } from "$lib/format";
@@ -34,6 +33,7 @@
   import Icon from "$lib/components/Icon.svelte";
   import PortChips from "$lib/components/PortChips.svelte";
   import WarningBadge from "$lib/components/WarningBadge.svelte";
+  import ProblemsKpi from "$lib/components/ProblemsKpi.svelte";
   import ResourceMeter from "$lib/components/ResourceMeter.svelte";
   import ResourceChip from "$lib/components/ResourceChip.svelte";
   import RecentScriptRows from "$lib/components/RecentScriptRows.svelte";
@@ -61,12 +61,6 @@
   );
   const healthy = $derived(running.filter((run) => run.health?.status === "ok").length);
   const allWarnings = $derived(visibleWarnings([...(runState.warnings ?? []), ...(dash.warnings ?? [])]));
-  const issues = $derived(issueWarnings(allWarnings));
-  const unhealthy = $derived(
-    runState.runs.filter((run) => run.status === "failed").length +
-      running.filter((run) => run.health?.status === "fail" && !warningsForRun(run, allWarnings).some((item) => item.code === "health_fail")).length +
-      issues.length,
-  );
   const recentAvailable = $derived(
     recent.filter((item) => findPart(item.partId, dash.groups)).slice(0, MAX_RECENT),
   );
@@ -146,11 +140,7 @@
     <b>{healthy}</b>
     <em>{tPlural("overview.kpi.healthySub", running.length)}</em>
   </div>
-  <div class="kpi" class:alert={unhealthy > 0}>
-    <span class="kpi-label"><Icon name="alert" size={14} /> {t("overview.kpi.issues")}</span>
-    <b>{unhealthy}</b>
-    <em>{t("overview.kpi.issuesSub")}</em>
-  </div>
+  <ProblemsKpi />
 </div>
 
 {#if metrics.snapshot?.system}

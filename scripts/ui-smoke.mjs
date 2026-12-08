@@ -1557,6 +1557,37 @@ async function runSmoke(base) {
 
     await page.goto(`${base}/`, { waitUntil: "networkidle" });
     await page.waitForSelector(".sidebar-nav .nav-item .nav-icon", { timeout: 10_000 });
+    // Overview running-count badge: the mock has one running app, so the
+    // badge must render and clear the nav item's right edge (not sit flush
+    // against it / clipped by the sidebar's overflow-x).
+    const navBadge = await page.evaluate(() => {
+      const item = document.querySelector('.sidebar-nav .nav-item[href="/"]');
+      const badge = item?.querySelector(".nav-badge");
+      if (!item || !badge) return null;
+      const itemRect = item.getBoundingClientRect();
+      const badgeRect = badge.getBoundingClientRect();
+      return {
+        text: (badge.textContent || "").trim(),
+        offset: itemRect.right - badgeRect.right,
+        width: badgeRect.width,
+        opacity: getComputedStyle(badge).opacity,
+      };
+    });
+    if (!navBadge) {
+      errors.push("Overview nav running-count badge missing (mock has a running app)");
+    } else {
+      if (!/^\d+$/.test(navBadge.text)) {
+        errors.push(`Overview nav badge has no running count: ${JSON.stringify(navBadge.text)}`);
+      }
+      if (navBadge.width <= 0 || navBadge.opacity !== "1") {
+        errors.push(`Overview nav badge not visibly rendered: ${JSON.stringify(navBadge)}`);
+      }
+      if (navBadge.offset < 8) {
+        errors.push(
+          `Overview nav badge sits flush with the nav item right edge (offset=${navBadge.offset.toFixed(2)}px, expected >= 8px)`,
+        );
+      }
+    }
     const boxesOf = (selector) =>
       page.$$eval(selector, (els) =>
         els.map((el) => {

@@ -55,8 +55,8 @@
 }
 
 .sidebar-brand-copy { flex: 1; }
-.nav-label { flex: 1; padding-right: 12px; }
-.sidebar-toggle-label { flex: 1; padding-right: 12px; text-align: left; }
+.nav-label { flex: 1; padding-inline-end: var(--space-3); }
+.sidebar-toggle-label { flex: 1; padding-inline-end: var(--space-3); text-align: left; }
 
 .sidebar.collapsed .sidebar-brand-copy,
 .sidebar.collapsed .nav-label,
@@ -109,6 +109,7 @@
 
 .nav-badge {
   margin-left: auto;
+  margin-inline-end: var(--space-3);
   font-style: normal;
   font-size: var(--font-size-xs);
   background: rgba(52, 211, 153, 0.16);

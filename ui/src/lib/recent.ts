@@ -36,6 +36,25 @@ export function loadRecent(): RecentScript[] {
     .slice(0, MAX_RECENT);
 }
 
+/**
+ * Display derivation: entries with a live run are hidden here — a running
+ * script belongs only to Running processes. The launch stamp stays in
+ * storage, so the entry reappears (at that stamp) once the run stops.
+ * Identity is part+script, the same key the running list and
+ * `runningFor` use; several scripts per part and repeated runs of one
+ * script each collapse to that single key.
+ */
+export function excludeRunningRecent(
+  items: RecentScript[],
+  runs: ReadonlyArray<{ status: string; partId: string; script: string }>,
+): RecentScript[] {
+  const runningKeys = new Set(
+    runs.filter((run) => run.status === "running").map((run) => `${run.partId}::${run.script}`),
+  );
+  if (runningKeys.size === 0) return items;
+  return items.filter((item) => !runningKeys.has(`${item.partId}::${item.script}`));
+}
+
 export function rememberRecent(entry: Omit<RecentScript, "at">, at: number = Date.now()): RecentScript[] {
   const stamp = Number.isFinite(at) && at > 0 ? at : Date.now();
   const next = [

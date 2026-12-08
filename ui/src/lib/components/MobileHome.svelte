@@ -7,7 +7,7 @@
     partTitle,
   } from "$lib/format";
   import { i18n, t } from "$lib/i18n.svelte";
-  import { loadRecent, MAX_RECENT, type RecentScript } from "$lib/recent";
+  import { excludeRunningRecent, loadRecent, MAX_RECENT, type RecentScript } from "$lib/recent";
   import { isPending, runState, startScript, stopScript } from "$lib/runs.svelte";
   import PortChips from "./PortChips.svelte";
   import ScanProgress from "./ScanProgress.svelte";
@@ -26,7 +26,10 @@
 
   const running = $derived(runState.runs.filter((run) => run.status === "running"));
   const recentAvailable = $derived(
-    recent.filter((item) => findPart(item.partId, dash.groups)).slice(0, MAX_RECENT),
+    excludeRunningRecent(
+      recent.filter((item) => findPart(item.partId, dash.groups)),
+      running,
+    ).slice(0, MAX_RECENT),
   );
   const bannerText = $derived(bannerMessage());
   const hasGroups = $derived(dash.groups.length > 0);

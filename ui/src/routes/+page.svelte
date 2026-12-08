@@ -14,6 +14,7 @@
   import {
     clearAllRecent,
     clearLegacyFavorites,
+    excludeRunningRecent,
     loadRecent,
     removeRecent,
     type RecentScript,
@@ -32,8 +33,8 @@
   import type { Run } from "$lib/types";
   import Icon from "$lib/components/Icon.svelte";
   import PortChips from "$lib/components/PortChips.svelte";
-  import WarningBadge from "$lib/components/WarningBadge.svelte";
   import ProblemsKpi from "$lib/components/ProblemsKpi.svelte";
+  import WarningBadge from "$lib/components/WarningBadge.svelte";
   import ResourceMeter from "$lib/components/ResourceMeter.svelte";
   import ResourceChip from "$lib/components/ResourceChip.svelte";
   import RecentScriptRows from "$lib/components/RecentScriptRows.svelte";
@@ -62,7 +63,10 @@
   const healthy = $derived(running.filter((run) => run.health?.status === "ok").length);
   const allWarnings = $derived(visibleWarnings([...(runState.warnings ?? []), ...(dash.warnings ?? [])]));
   const recentAvailable = $derived(
-    recent.filter((item) => findPart(item.partId, dash.groups)).slice(0, MAX_RECENT),
+    excludeRunningRecent(
+      recent.filter((item) => findPart(item.partId, dash.groups)),
+      running,
+    ).slice(0, MAX_RECENT),
   );
 
   function clearRecentList() {

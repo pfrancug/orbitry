@@ -32,6 +32,10 @@
   --radius-lg: 8px;
   --radius-xs: 4px;
   --radius-pill: 999px;
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
   --app-role-col: 64px;
   --surface-panel: rgba(11, 11, 16, 0.96);
   --surface-popover: rgba(14, 14, 19, 0.98);
@@ -63,6 +67,7 @@
   --sidebar-rail: 56px;
   --sidebar-duration: 200ms;
   --panel-width: 440px;
+  --plugin-card-min: 220px;
   --control-h: 28px;
   --chrome-h: 40px;
   --font-size: 13px;

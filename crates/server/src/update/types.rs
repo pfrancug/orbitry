@@ -1,6 +1,7 @@
 use super::*;
 
-pub const GITHUB_RELEASES: &str = "https://api.github.com/repos/pfrancug/orbitry/releases?per_page=30";
+pub const GITHUB_RELEASES: &str =
+    "https://api.github.com/repos/pfrancug/orbitry/releases?per_page=30";
 
 pub const USER_AGENT: &str = concat!("orbitry/", env!("CARGO_PKG_VERSION"));
 
@@ -20,21 +21,36 @@ pub const MAX_UPDATE_BYTES: u64 = 256 * 1024 * 1024;
 /// Cap for the (tiny) checksums file.
 pub const MAX_CHECKSUMS_BYTES: u64 = 1024 * 1024;
 
-/// Only hosts the update flow legitimately talks to: the GitHub API,
-/// github.com (release pages and the initial asset URL), and the
-/// objects host GitHub redirects asset downloads to.
-pub const ALLOWED_UPDATE_HOSTS: &[&str] = &[
-    "api.github.com",
-    "github.com",
-    "objects.githubusercontent.com",
-];
+/// Exact hosts the update flow talks to: the GitHub API and github.com
+/// (release pages and the initial asset URL).
+pub const ALLOWED_UPDATE_HOSTS: &[&str] = &["api.github.com", "github.com"];
+
+/// GitHub serves release assets from rotating members of the
+/// `githubusercontent.com` family (`objects.`, `release-assets.`, `raw.`,
+/// and any host it introduces later). They are one asset CDN, so the
+/// whole family is trusted: the domain itself or any subdomain of it.
+pub const ALLOWED_UPDATE_HOST_SUFFIX: &str = "githubusercontent.com";
+
+fn host_is_githubusercontent(host: &str) -> bool {
+    let host = host.to_ascii_lowercase();
+    host == ALLOWED_UPDATE_HOST_SUFFIX
+        || host
+            .strip_suffix(ALLOWED_UPDATE_HOST_SUFFIX)
+            .is_some_and(|prefix| prefix.ends_with('.'))
+}
+
+fn host_is_allowed(host: &str) -> bool {
+    ALLOWED_UPDATE_HOSTS
+        .iter()
+        .any(|allowed| host.eq_ignore_ascii_case(allowed))
+        || host_is_githubusercontent(host)
+}
 
 pub fn host_allowlisted(url: &reqwest::Url) -> bool {
     url.scheme() == "https"
         && url.username().is_empty()
         && url.password().is_none()
-        && url.host_str()
-            .is_some_and(|host| ALLOWED_UPDATE_HOSTS.iter().any(|allowed| host.eq_ignore_ascii_case(allowed)))
+        && url.host_str().is_some_and(host_is_allowed)
 }
 
 /// Parse and allowlist-check a download URL before any request is made.
@@ -48,7 +64,7 @@ pub fn validate_download_url(raw: &str) -> Result<reqwest::Url, String> {
 }
 
 /// Redirects must stay on the allowlist too: a release asset URL may
-/// redirect github.com -> objects.githubusercontent.com, nothing else.
+/// redirect github.com -> the githubusercontent.com asset CDN, nothing else.
 pub fn redirect_policy() -> reqwest::redirect::Policy {
     reqwest::redirect::Policy::custom(|attempt| {
         if attempt.previous().len() > 10 {
@@ -135,4 +151,73 @@ pub fn phase_tooltip(info: &VersionInfo) -> Option<String> {
         UpdatePhase::Idle => return None,
     };
     Some(text)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn allowed(raw: &str) -> bool {
+        host_allowlisted(&reqwest::Url::parse(raw).expect("valid test URL"))
+    }
+
+    #[test]
+    fn allows_release_assets_host() {
+        assert!(allowed("https://release-assets.githubusercontent.com/github-production-release-asset/x/orbitry-windows-x64.exe"));
+    }
+
+    #[test]
+    fn allows_objects_host() {
+        assert!(allowed(
+            "https://objects.githubusercontent.com/x/orbitry.exe"
+        ));
+    }
+
+    #[test]
+    fn allows_any_githubusercontent_subdomain() {
+        assert!(allowed("https://raw.githubusercontent.com/x/y"));
+        assert!(allowed("https://githubusercontent.com/x"));
+    }
+
+    #[test]
+    fn allows_github_and_api_hosts() {
+        assert!(allowed(
+            "https://github.com/pfrancug/orbitry/releases/download/v1/orbitry.exe"
+        ));
+        assert!(allowed(
+            "https://api.github.com/repos/pfrancug/orbitry/releases"
+        ));
+    }
+
+    #[test]
+    fn rejects_foreign_host() {
+        assert!(!allowed("https://example.com/orbitry.exe"));
+        assert!(!allowed("https://notgithubusercontent.com/orbitry.exe"));
+    }
+
+    #[test]
+    fn rejects_suffix_lookalike() {
+        assert!(!allowed("https://github.com.evil.com/orbitry.exe"));
+        assert!(!allowed("https://evilgithubusercontent.com/orbitry.exe"));
+    }
+
+    #[test]
+    fn rejects_non_https() {
+        assert!(!allowed(
+            "http://github.com/pfrancug/orbitry/releases/download/v1/orbitry.exe"
+        ));
+    }
+
+    #[test]
+    fn rejects_credentials() {
+        assert!(!allowed("https://user:pass@github.com/orbitry.exe"));
+    }
+
+    #[test]
+    fn validates_download_url_end_to_end() {
+        assert!(
+            validate_download_url("https://release-assets.githubusercontent.com/a.exe").is_ok()
+        );
+        assert!(validate_download_url("https://example.com/a.exe").is_err());
+    }
 }

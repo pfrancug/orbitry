@@ -200,3 +200,153 @@ jobs:
           body_path: ${{ steps.notes.outputs.body_path }}
           generate_release_notes: ${{ steps.notes.outputs.generate }}
           fail_on_unmatched_files: true
+
+      # Release gate: the in-app updater has to be able to fetch what we just
+      # published. Download every asset through the same public browser URL the
+      # updater uses, follow the redirect chain, require every hop to land on a
+      # host the updater allowlist accepts, and compare the bytes to
+      # SHA256SUMS.txt. This is the check that would have caught the 0.18.0
+      # release-assets.githubusercontent.com redirect break.
+      - name: Verify published release downloads
+        shell: bash
+        env:
+          # Read-only use: lets the API call see a draft release and gives the
+          # gate a higher rate limit. Asset downloads stay unauthenticated,
+          # exactly like the updater's.
+          GITHUB_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+
+          fail() {
+            echo "::error::$1"
+            exit 1
+          }
+
+          for tool in curl python3 sha256sum cmp; do
+            command -v "$tool" >/dev/null 2>&1 \
+              || fail "release download gate requires '$tool', which is not installed on this runner"
+          done
+
+          api_get() {
+            if [[ -n "${GITHUB_TOKEN:-}" ]]; then
+              curl -fsSL --retry 2 --max-time 60 \
+                -H "Authorization: Bearer ${GITHUB_TOKEN}" \
+                -H "Accept: application/vnd.github+json" "$1"
+            else
+              curl -fsSL --retry 2 --max-time 60 \
+                -H "Accept: application/vnd.github+json" "$1"
+            fi
+          }
+
+          repo="${GITHUB_REPOSITORY}"
+          api="https://api.github.com/repos/${repo}/releases/tags/${TAG}"
+          release_json="$(api_get "$api")" \
+            || fail "could not read release ${TAG} from the GitHub API (404 means missing or still a draft)"
+
+          draft="$(python3 -c 'import json,sys; print(str(json.load(sys.stdin)["draft"]).lower())' <<< "$release_json" | tr -d '\r')"
+          [[ "$draft" == "false" ]] \
+            || fail "release ${TAG} is still a draft, so the updater cannot see it"
+
+          mapfile -t assets < <(
+            python3 -c 'import json,sys; [print(a["name"]) for a in json.load(sys.stdin)["assets"]]' <<< "$release_json" | tr -d '\r'
+          )
+          [[ "${#assets[@]}" -gt 0 ]] || fail "release ${TAG} published no assets"
+          printf 'published assets: %s\n' "${assets[*]}"
+
+          for required in orbitry-windows-x64.exe orbitry-linux-x64 SHA256SUMS.txt; do
+            printf -v joined '%s\n' "${assets[@]}"
+            [[ $'\n'"${joined}" == *$'\n'"${required}"$'\n'* ]] \
+              || fail "release ${TAG} is missing required asset '${required}'"
+          done
+
+          [[ -f dist/SHA256SUMS.txt ]] \
+            || fail "dist/SHA256SUMS.txt is absent from this job, so the download gate cannot check digests"
+
+          # Mirrors crates/server/src/update/types.rs: https only, github.com and
+          # api.github.com exact, plus the whole githubusercontent.com family by
+          # suffix. A host outside this set is a host the updater will refuse.
+          host_allowed() {
+            local host="${1,,}"
+            [[ "$host" == "github.com" || "$host" == "api.github.com" ]] && return 0
+            [[ "$host" == "githubusercontent.com" || "$host" == *".githubusercontent.com" ]] && return 0
+            return 1
+          }
+
+          # Same shape the updater parses: "<digest>  <name>", optional binary
+          # marker, optional path prefix. Prints the lowercase digest.
+          expected_digest() {
+            local want="$1" hash rest name
+            while read -r hash rest; do
+              rest="${rest%$'\r'}"
+              [[ -z "$hash" || "$hash" == "#"* ]] && continue
+              name="${rest#\*}"
+              name="${name##*/}"
+              name="${name##*\\}"
+              if [[ "$name" == "$want" ]]; then
+                echo "${hash,,}"
+                return 0
+              fi
+            done < dist/SHA256SUMS.txt
+            return 1
+          }
+
+          tmp="$(mktemp -d)"
+          trap 'rm -rf "$tmp"' EXIT
+
+          failed=0
+          for name in "${assets[@]}"; do
+            url="https://github.com/${repo}/releases/download/${TAG}/${name}"
+            dest="${tmp}/${name}"
+            if ! effective="$(curl -fsSL --retry 2 --retry-delay 2 --max-time 300 \
+                --proto '=https' --proto-redir '=https' \
+                -o "$dest" -w '%{url_effective}' "$url")"; then
+              echo "::error::asset '${name}': download failed or the redirect chain broke (${url})"
+              failed=1
+              continue
+            fi
+            host="${effective#*://}"
+            host="${host%%/*}"
+            host="${host%%:*}"
+            if ! host_allowed "$host"; then
+              echo "::error::asset '${name}': final URL host '${host}' is not on the updater allowlist (${effective})"
+              failed=1
+              continue
+            fi
+            case "$name" in
+              SHA256SUMS.txt)
+                if ! cmp -s "$dest" dist/SHA256SUMS.txt; then
+                  echo "::error::asset 'SHA256SUMS.txt': downloaded bytes differ from the checksums this release was built with"
+                  failed=1
+                  continue
+                fi
+                ;;
+              SHA256SUMS.txt.sig)
+                if [[ ! -s "$dest" ]]; then
+                  echo "::error::asset 'SHA256SUMS.txt.sig': downloaded file is empty"
+                  failed=1
+                  continue
+                fi
+                echo "note: SHA256SUMS.txt.sig signs SHA256SUMS.txt and has no digest line; checked for presence"
+                ;;
+              *)
+                if ! expected="$(expected_digest "$name")"; then
+                  echo "::error::asset '${name}': SHA256SUMS.txt has no line for this asset"
+                  failed=1
+                  continue
+                fi
+                actual="$(sha256sum "$dest" | awk '{print $1}')"
+                if [[ "$actual" != "$expected" ]]; then
+                  echo "::error::asset '${name}': sha256 mismatch, SHA256SUMS.txt lists ${expected} but the downloaded bytes hash to ${actual}"
+                  failed=1
+                  continue
+                fi
+                ;;
+            esac
+            printf 'verified %s (sha256 ok, final host %s)\n' "$name" "$host"
+          done
+
+          [[ "$failed" -eq 0 ]] \
+            || fail "release ${TAG} failed the download gate; the in-app updater could not install it"
+
+          echo "All ${#assets[@]} published assets download through the updater path and match SHA256SUMS.txt."

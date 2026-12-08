@@ -26,7 +26,7 @@ where
     );
     sink(&partial);
 
-    let mut index = load_models_index(&models_index_path(), config);
+    let (mut index, index_error) = load_models_index(&models_index_path(), config);
     let mut ollama = ollama;
     let mut caches = caches;
     let mut project_files = scan_project_weights(&config.roots, groups, &mut index);
@@ -52,6 +52,15 @@ where
         config.models_include_docs,
     );
     let _ = save_models_index(&models_index_path(), &index);
+    // Surface a corrupt index through the existing scan-error state
+    // (the Models page already renders `scan.error`); the full typed
+    // error was logged at load, the client message drops the path.
+    let index_error_message = index_error.as_ref().map(|err| {
+        format!(
+            "Models index could not be loaded and was rebuilt: {}",
+            err.client_message()
+        )
+    });
     assemble_inventory(
         config,
         ollama,
@@ -60,7 +69,7 @@ where
         ModelsScanState::Fresh,
         Some(now_ms()),
         Some(started_at),
-        None,
+        index_error_message,
     )
 }
 

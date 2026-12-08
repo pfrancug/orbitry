@@ -221,6 +221,15 @@ fn redact_key_values(text: &str) -> String {
         while key_end > 0 && matches!(bytes[key_end - 1], b' ' | b'\t') {
             key_end -= 1;
         }
+        // Quoted (JSON-style) key: the closing quote (`"` or `'`) sits
+        // before the separator, e.g. `"password": ...`. Step over it so
+        // the token scan lands on the key itself; the matching opening
+        // quote is verified after the scan.
+        let mut key_quote: Option<u8> = None;
+        if key_end > 0 && matches!(bytes[key_end - 1], b'"' | b'\'') {
+            key_quote = Some(bytes[key_end - 1]);
+            key_end -= 1;
+        }
         let mut key_start = key_end;
         while key_start > 0
             && (bytes[key_start - 1].is_ascii_alphanumeric()
@@ -231,6 +240,12 @@ fn redact_key_values(text: &str) -> String {
         if key_start == key_end {
             i += 1;
             continue;
+        }
+        if let Some(quote) = key_quote {
+            if key_start == 0 || bytes[key_start - 1] != quote {
+                i += 1;
+                continue;
+            }
         }
         let key = text[key_start..key_end].to_ascii_lowercase();
         if !is_sensitive_key(&key) {
@@ -268,6 +283,17 @@ fn redact_key_values(text: &str) -> String {
                     end = second_end;
                 }
             }
+        }
+        if let Some(quote) = opening_quote {
+            // A quoted value may contain spaces (e.g. a JSON-style
+            // `"correct horse battery"`); redact through the matching
+            // closing quote for every sensitive key, like the cookie
+            // branch below, instead of stopping at the first word.
+            end = bytes[value_start..]
+                .iter()
+                .position(|byte| *byte == quote)
+                .map(|pos| value_start + pos)
+                .unwrap_or(bytes.len());
         }
         if key.contains("cookie") {
             // A cookie header carries several name=value pairs; redact
@@ -602,5 +628,130 @@ pub fn delete_run_logs(run_id: &str) {
         run_system_log_path(run_id),
     ] {
         let _ = fs::remove_file(path);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn redact_unquoted_key_values() {
+        let cases = [
+            ("password=hunter2", "password=[REDACTED]"),
+            ("api_key: abc123xyz rest", "api_key: [REDACTED] rest"),
+            (
+                "Authorization: Bearer abcdefghij",
+                "Authorization: [REDACTED]",
+            ),
+            (
+                "connect postgres://user:passw0rd@db.local:5432/app failed",
+                "connect postgres://[REDACTED]@db.local:5432/app failed",
+            ),
+            ("leaked ghp_1234567890abcdef end", "leaked [REDACTED] end"),
+        ];
+        for (input, expected) in cases {
+            assert_eq!(redact_secrets(input), expected, "input: {input}");
+        }
+    }
+
+    #[test]
+    fn redact_quoted_single_word() {
+        let cases = [
+            (r#"password="hunter2""#, r#"password="[REDACTED]""#),
+            ("token='abc123'", "token='[REDACTED]'"),
+            (r#"secret: "abc123""#, r#"secret: "[REDACTED]""#),
+        ];
+        for (input, expected) in cases {
+            assert_eq!(redact_secrets(input), expected, "input: {input}");
+        }
+    }
+
+    #[test]
+    fn redact_quoted_multiword_cookie() {
+        let cases = [
+            (
+                "cookie: session=abc123; theme=dark",
+                "cookie: [REDACTED]",
+            ),
+            (
+                r#"cookie: "session=abc123; theme=dark""#,
+                r#"cookie: "[REDACTED]""#,
+            ),
+            (
+                "cookie: a=1; b=2\nnext line",
+                "cookie: [REDACTED]\nnext line",
+            ),
+        ];
+        for (input, expected) in cases {
+            assert_eq!(redact_secrets(input), expected, "input: {input}");
+        }
+    }
+
+    #[test]
+    fn redact_quoted_multiword_values() {
+        // CR S2 shape (plain quoted): the whole quoted value is redacted,
+        // not just its first word.
+        let cases = [
+            (
+                "password='correct horse battery'",
+                "password='[REDACTED]'",
+            ),
+            (
+                r#"password="correct horse battery" rest"#,
+                r#"password="[REDACTED]" rest"#,
+            ),
+        ];
+        for (input, expected) in cases {
+            assert_eq!(redact_secrets(input), expected, "input: {input}");
+        }
+    }
+
+    // CR S2 shape (JSON): a quoted sensitive key is recognized like the
+    // unquoted form, so the quote-aware value span redacts the whole
+    // multi-word value.
+    #[test]
+    fn redact_quoted_multiword_json_s2_pending() {
+        assert_eq!(
+            redact_secrets(r#"{"password": "correct horse battery"}"#),
+            r#"{"password": "[REDACTED]"}"#
+        );
+    }
+
+    #[test]
+    fn redact_quoted_json_key_variants() {
+        let cases = [
+            // Single-quoted JSON-style key.
+            (
+                r#"{'password': "correct horse battery"}"#,
+                r#"{'password': "[REDACTED]"}"#,
+            ),
+            // Sensitive key with whitespace around the colon.
+            (
+                r#"{"password" : "correct horse battery"}"#,
+                r#"{"password" : "[REDACTED]"}"#,
+            ),
+            // Quoted non-sensitive key stays untouched.
+            (
+                r#"{"name": "correct horse battery"}"#,
+                r#"{"name": "correct horse battery"}"#,
+            ),
+        ];
+        for (input, expected) in cases {
+            assert_eq!(redact_secrets(input), expected, "input: {input}");
+        }
+    }
+
+    #[test]
+    fn redact_leaves_non_secret_lines_unchanged() {
+        for input in [
+            "server listening on http://127.0.0.1:5177",
+            "started app, ready in 12 ms",
+            "port = 5177",
+            "PORT=5177",
+            "",
+        ] {
+            assert_eq!(redact_secrets(input), input, "input: {input}");
+        }
     }
 }

@@ -226,7 +226,7 @@ async fn serve(
         startup_warnings.push(corrupt_warning(
             "corrupt_sessions",
             "Saved sign-in sessions could not be loaded; you may need to sign in again.",
-            err,
+            &err,
         ));
     }
     let (scan_progress_tx, _) = broadcast::channel(64);

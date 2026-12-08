@@ -339,11 +339,12 @@ impl ProcessManager {
         let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
         loop {
             {
-                let inner = self.inner.lock().await;
+                let mut inner = self.inner.lock().await;
                 if let Some(rec) = inner.runs.get(id) {
                     if rec.info.status != RunStatus::Running {
-                        self.persist_sync(&inner);
-                        return Ok(rec.info.clone());
+                        let info = rec.info.clone();
+                        self.persist_sync(&mut inner);
+                        return Ok(info);
                     }
                 } else {
                     return Err(CoreError::message("run not found"));
@@ -450,7 +451,7 @@ impl ProcessManager {
             let run = rec.info.clone();
             let _ = rec.tx.send(RunEvent::Status { run });
             prune_finished(&mut inner);
-            self.persist_sync(&inner);
+            self.persist_sync(&mut inner);
         }
         self.publish_pids().await;
         let manager_limit = self.log_limit_mb();
@@ -546,14 +547,19 @@ impl ProcessManager {
     }
 
     async fn persist(&self) {
-        let inner = self.inner.lock().await;
-        self.persist_sync(&inner);
+        let mut inner = self.inner.lock().await;
+        self.persist_sync(&mut inner);
     }
 
-    fn persist_sync(&self, inner: &Inner) {
+    fn persist_sync(&self, inner: &mut Inner) {
         let runs: Vec<Run> = inner.runs.values().map(|rec| rec.info.clone()).collect();
         if let Ok(data) = serde_json::to_vec_pretty(&runs) {
-            let _ = atomic_write(&runs_path(), &data);
+            // First successful persist after a corrupt load: the registry
+            // on disk is valid again, so retire the restore error (the
+            // server mirrors this into its corrupt-runs warning).
+            if atomic_write(&runs_path(), &data).is_ok() {
+                inner.restore_error = None;
+            }
         }
     }
 

@@ -49,7 +49,7 @@ pub fn bridge_command(program: &Path) -> Command {
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
-        command.creation_flags(CREATE_NO_WINDOW);
+        command.creation_flags(crate::util::CREATE_NO_WINDOW);
     }
     command
 }
@@ -120,7 +120,7 @@ pub fn which_on_path(name: &str) -> Option<PathBuf> {
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
-        command.creation_flags(CREATE_NO_WINDOW);
+        command.creation_flags(crate::util::CREATE_NO_WINDOW);
     }
     let output = command.output().ok()?;
     if !output.status.success() {
@@ -156,5 +156,34 @@ pub fn read_node_version(path: &Path) -> Option<String> {
         None
     } else {
         Some(text)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bridge_command_env_is_allowlist_only() {
+        // A non-allowlisted variable present in the parent environment
+        // must not be forwarded to the bridge child.
+        std::env::set_var("ORBITRY_BRIDGE_TEST_SECRET", "sentinel");
+        let command = bridge_command(Path::new("node"));
+        assert_eq!(command.get_program(), "node");
+        let mut saw_path = false;
+        for (key, value) in command.get_envs() {
+            assert_ne!(key, "ORBITRY_BRIDGE_TEST_SECRET");
+            if value.is_some() {
+                let key = key.to_string_lossy();
+                assert!(
+                    BRIDGE_ENV_ALLOWLIST.contains(&key.as_ref()),
+                    "forwarded non-allowlisted env var: {key}"
+                );
+                if key == "PATH" {
+                    saw_path = true;
+                }
+            }
+        }
+        assert!(saw_path, "PATH is allowlisted and set in the test environment");
     }
 }

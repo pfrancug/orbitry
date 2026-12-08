@@ -111,36 +111,53 @@ pub struct AttribFile {
     pub(crate) hits: Vec<String>,
 }
 
-pub fn load_models_index(path: &Path, config: &Config) -> ModelsIndex {
-    let fresh = || ModelsIndex {
-        scanner_version: MODELS_SCANNER_VERSION,
-        fingerprint: models_fingerprint(config),
-        ..ModelsIndex::default()
+/// Load the models index. A missing file, or a scanner-version /
+/// fingerprint mismatch (a designed discard), yields a fresh index with
+/// no error. A present file that cannot be read or parsed also yields a
+/// fresh index, but with the typed error attached so the caller can
+/// surface it like the other loaders instead of degrading silently.
+pub fn load_models_index(path: &Path, config: &Config) -> (ModelsIndex, Option<CoreError>) {
+    let fresh = || {
+        (
+            ModelsIndex {
+                scanner_version: MODELS_SCANNER_VERSION,
+                fingerprint: models_fingerprint(config),
+                ..ModelsIndex::default()
+            },
+            None,
+        )
     };
     let raw = match fs::read(path) {
         Ok(raw) => raw,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => return fresh(),
         Err(err) => {
-            eprintln!("orbitry: models index: read {}: {err}", path.display());
-            return fresh();
+            let core = CoreError::read(path, err);
+            eprintln!("orbitry: models index: {core}");
+            let (index, _) = fresh();
+            return (index, Some(core));
         }
     };
     let index: ModelsIndex = match serde_json::from_slice(crate::config::strip_bom(&raw)) {
         Ok(index) => index,
         Err(err) => {
-            eprintln!("orbitry: models index: parse {}: {err}", path.display());
-            return fresh();
+            let core = CoreError::parse(path, err);
+            eprintln!("orbitry: models index: {core}");
+            let (index, _) = fresh();
+            return (index, Some(core));
         }
     };
     let fingerprint = models_fingerprint(config);
     if index.scanner_version != MODELS_SCANNER_VERSION || index.fingerprint != fingerprint {
-        return ModelsIndex {
-            scanner_version: MODELS_SCANNER_VERSION,
-            fingerprint,
-            ..ModelsIndex::default()
-        };
+        return (
+            ModelsIndex {
+                scanner_version: MODELS_SCANNER_VERSION,
+                fingerprint,
+                ..ModelsIndex::default()
+            },
+            None,
+        );
     }
-    index
+    (index, None)
 }
 
 pub fn save_models_index(path: &Path, index: &ModelsIndex) -> CoreResult<()> {

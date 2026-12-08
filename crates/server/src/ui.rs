@@ -28,7 +28,13 @@ fn file_response(path: &str, data: &[u8]) -> Response {
         data.to_vec(),
     )
         .into_response();
-    add_security_headers(&mut response, path);
+    add_security_headers(&mut response);
+    if path == "index.html" || path.ends_with(".html") {
+        response.headers_mut().insert(
+            header::CACHE_CONTROL,
+            HeaderValue::from_static("no-store"),
+        );
+    }
     response
 }
 
@@ -44,7 +50,11 @@ fn file_response(path: &str, data: &[u8]) -> Response {
 /// gain until the boot script is externalized or hash-pinned at build
 /// time. `X-Frame-Options: DENY` complements `frame-ancestors` for
 /// older engines.
-fn add_security_headers(response: &mut Response, path: &str) {
+///
+/// Shared with the API responses in `auth_middleware` (same header set;
+/// `Cache-Control: no-store` stays HTML-only and is added by the HTML
+/// callers above, never here).
+pub(crate) fn add_security_headers(response: &mut Response) {
     let headers = response.headers_mut();
     headers.insert(header::X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
     headers.insert(
@@ -59,9 +69,6 @@ fn add_security_headers(response: &mut Response, path: &str) {
         header::CONTENT_SECURITY_POLICY,
         HeaderValue::from_static("frame-ancestors 'none'; base-uri 'self'; form-action 'self'"),
     );
-    if path == "index.html" || path.ends_with(".html") {
-        headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
-    }
 }
 
 fn placeholder() -> Response {
@@ -71,6 +78,10 @@ fn placeholder() -> Response {
         "<!doctype html><meta charset=utf-8><title>Orbitry</title><body style=\"font-family:system-ui;background:#09090d;color:#f4f4f7;padding:48px\"><h1>Orbitry</h1><p>The UI was not embedded in this build.</p></body>",
     )
         .into_response();
-    add_security_headers(&mut response, "index.html");
+    add_security_headers(&mut response);
+    response.headers_mut().insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static("no-store"),
+    );
     response
 }

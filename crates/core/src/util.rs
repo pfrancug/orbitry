@@ -15,6 +15,11 @@ use std::time::{SystemTime, UNIX_EPOCH};
 /// `take(80)`/`take(120)` reads) are unchanged and now bound the read too.
 pub const MAX_PROJECT_FILE_BYTES: u64 = 512 * 1024;
 
+/// Windows `CREATE_NO_WINDOW` creation flag, shared by every child-process
+/// spawn site in core so hidden-console behavior lives in one place.
+#[cfg(windows)]
+pub const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
 fn read_capped(path: &Path) -> Option<Vec<u8>> {
     let mut file = File::open(path).ok()?;
     let mut buf = Vec::new();
@@ -53,7 +58,6 @@ pub fn hide_console(command: &mut Command) {
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         command.creation_flags(CREATE_NO_WINDOW);
     }
     let _ = command;

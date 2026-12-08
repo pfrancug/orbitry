@@ -5,12 +5,43 @@ pub fn open_dashboard(url: &str) {
     }
     #[cfg(target_os = "macos")]
     {
-        let _ = std::process::Command::new("open").arg(url).spawn();
+        let _ = std::process::Command::new(absolute_tool_or_bogus("open")).arg(url).spawn();
     }
     #[cfg(target_os = "linux")]
     {
-        let _ = std::process::Command::new("xdg-open").arg(url).spawn();
+        let _ = std::process::Command::new(absolute_tool_or_bogus("xdg-open"))
+            .arg(url)
+            .spawn();
     }
+}
+
+/// Resolve a bare opener name to an absolute canonical path BEFORE any
+/// spawn: system locations first, then absolute `PATH` entries only, so
+/// a planted executable in the working directory can never shadow it.
+/// When unresolved, an absolute path under a system directory that
+/// resolution already proved absent is returned, so the spawn fails
+/// closed instead of falling back to a bare name (same pattern as
+/// `open::absolute_tool` and core's `resolve_tool_or_bogus`).
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn absolute_tool_or_bogus(name: &str) -> std::path::PathBuf {
+    use std::path::PathBuf;
+    let system_dirs = ["/usr/bin", "/bin", "/usr/local/bin"];
+    for dir in system_dirs {
+        if let Ok(found) = std::fs::canonicalize(PathBuf::from(dir).join(name)) {
+            return found;
+        }
+    }
+    if let Some(path) = std::env::var_os("PATH") {
+        for dir in std::env::split_paths(&path) {
+            if !dir.is_absolute() {
+                continue;
+            }
+            if let Ok(found) = std::fs::canonicalize(dir.join(name)) {
+                return found;
+            }
+        }
+    }
+    PathBuf::from(system_dirs[0]).join(name)
 }
 
 #[cfg(windows)]

@@ -317,6 +317,17 @@ pub(crate) fn spawn_live_refresh(state: Arc<AppState>) {
 }
 
 pub(crate) async fn refresh_live_state(state: &AppState) {
+    // Retire sticky corrupt-data warnings once the underlying store has
+    // been rewritten successfully since startup: the manager clears its
+    // restore error on the first successful run-registry persist, and
+    // AuthState clears its load error on the first successful sessions
+    // save. While either error is still recorded, its warning stays.
+    if state.manager.restore_error().await.is_none() {
+        clear_data_warning(state, "corrupt_runs");
+    }
+    if state.auth.load_error().is_none() {
+        clear_data_warning(state, "corrupt_sessions");
+    }
     state.manager.refresh_live().await;
     let groups = state
         .scan

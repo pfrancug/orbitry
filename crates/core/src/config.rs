@@ -430,8 +430,22 @@ pub fn save_config(path: &Path, config: &Config) -> CoreResult<()> {
             .map_err(|err| CoreError::io("create", parent.to_path_buf(), err))?;
     }
     let json = serde_json::to_string_pretty(config)?;
-    fs::write(path, json + "\n")
-        .map_err(|err| CoreError::io("write", path.to_path_buf(), err))
+    // Atomic replace (same tmp+rename pattern as the scan cache): a
+    // crash mid-write leaves the previous config intact instead of a
+    // truncated file.
+    let tmp = path.with_extension("json.tmp");
+    fs::write(&tmp, json + "\n")
+        .map_err(|err| CoreError::io("write", tmp.clone(), err))?;
+    if path.exists() {
+        if let Err(err) = fs::remove_file(path) {
+            let _ = fs::remove_file(&tmp);
+            return Err(CoreError::io("replace", path.to_path_buf(), err));
+        }
+    }
+    fs::rename(&tmp, path).map_err(|err| {
+        let _ = fs::remove_file(&tmp);
+        CoreError::io("rename", path.to_path_buf(), err)
+    })
 }
 
 pub fn default_kind_patterns() -> Vec<(ScriptKind, &'static str)> {

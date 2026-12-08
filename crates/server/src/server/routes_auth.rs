@@ -6,34 +6,37 @@ pub(crate) async fn auth_middleware(
     req: Request,
     next: Next,
 ) -> Response {
+    let path = req.uri().path().to_string();
     // Host/Origin allowlist first (also for loopback peers): only loopback,
     // localhost, and bound private addresses pass; anything else is a 403
     // with no state change. Covers HTTP and WebSocket upgrades alike.
-    if !lan::host_header_allowed(req.headers(), state.port, &state.allowed_ips) {
-        return (StatusCode::FORBIDDEN, "Forbidden host.").into_response();
-    }
-    if !lan::origin_header_allowed(req.headers(), state.port, &state.allowed_ips) {
-        return (StatusCode::FORBIDDEN, "Forbidden origin.").into_response();
-    }
-    if is_loopback(&addr) {
-        return next.run(req).await;
-    }
-    let path = req.uri().path().to_string();
-    if path_is_public(&path) {
-        return next.run(req).await;
-    }
-    if client_authenticated(&state.auth, req.headers()) {
-        return next.run(req).await;
-    }
+    let mut response = if !lan::host_header_allowed(req.headers(), state.port, &state.allowed_ips) {
+        (StatusCode::FORBIDDEN, "Forbidden host.").into_response()
+    } else if !lan::origin_header_allowed(req.headers(), state.port, &state.allowed_ips) {
+        (StatusCode::FORBIDDEN, "Forbidden origin.").into_response()
+    } else if is_loopback(&addr) {
+        next.run(req).await
+    } else if path_is_public(&path) {
+        next.run(req).await
+    } else if client_authenticated(&state.auth, req.headers()) {
+        next.run(req).await
+    } else if path.starts_with("/api/") {
+        (StatusCode::UNAUTHORIZED, "Authentication required.").into_response()
+    } else {
+        (
+            StatusCode::TEMPORARY_REDIRECT,
+            [(LOCATION, login_redirect_location(&path))],
+            Body::empty(),
+        )
+            .into_response()
+    };
+    // Same security header set as the UI responses (nosniff,
+    // Referrer-Policy, X-Frame-Options, partial CSP); the HTML-only
+    // `Cache-Control: no-store` is not added here.
     if path.starts_with("/api/") {
-        return (StatusCode::UNAUTHORIZED, "Authentication required.").into_response();
+        crate::ui::add_security_headers(&mut response);
     }
-    (
-        StatusCode::TEMPORARY_REDIRECT,
-        [(LOCATION, login_redirect_location(&path))],
-        Body::empty(),
-    )
-        .into_response()
+    response
 }
 
 pub(crate) async fn get_auth_status(

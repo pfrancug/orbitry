@@ -241,3 +241,90 @@ fn path_start_at(bytes: &[u8], i: usize) -> Option<usize> {
     }
     None
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn strip_windows_paths() {
+        let cases = [
+            (
+                r"failed to read C:\Users\Peter\config.json: permission denied",
+                "failed to read [path]: permission denied",
+            ),
+            (
+                r"open C:\Users\Peter\My Projects\app\config.json failed",
+                "open [path] failed",
+            ),
+            (
+                "load C:/Users/Peter/app/config.json now",
+                "load [path] now",
+            ),
+            (
+                r"copy \\server\share\file.txt done",
+                "copy [path] done",
+            ),
+        ];
+        for (input, expected) in cases {
+            assert_eq!(strip_absolute_paths(input), expected, "input: {input}");
+        }
+    }
+
+    #[test]
+    fn strip_unix_paths_and_benign_text() {
+        let cases = [
+            (
+                "read /home/peter/projects/app/config.json failed",
+                "read [path] failed",
+            ),
+            ("invalid json in /home/peter/config.json", "invalid json in [path]"),
+        ];
+        for (input, expected) in cases {
+            assert_eq!(strip_absolute_paths(input), expected, "input: {input}");
+        }
+        // Relative paths, single-segment routes, URLs, and plain prose
+        // pass through unchanged.
+        for input in [
+            "relative/path/config.json unchanged",
+            "open /login page",
+            "fetch https://example.com/a/b failed",
+            "retry at 12:30 today",
+            "the server is already running",
+            "",
+        ] {
+            assert_eq!(strip_absolute_paths(input), input, "input: {input}");
+        }
+    }
+
+    #[test]
+    fn client_message_drops_paths() {
+        let io_err = CoreError::io(
+            "read",
+            PathBuf::from(r"C:\Users\Peter\config.json"),
+            io::Error::new(io::ErrorKind::NotFound, "missing file"),
+        );
+        assert!(io_err.to_string().contains(r"C:\Users\Peter\config.json"));
+        assert_eq!(io_err.client_message(), "read: missing file");
+
+        let parse_err = CoreError::Parse {
+            path: PathBuf::from("/home/peter/config.json"),
+            message: "expected value at line 1 column 2".to_string(),
+        };
+        assert!(parse_err.to_string().contains("/home/peter/config.json"));
+        assert_eq!(
+            parse_err.client_message(),
+            "parse: expected value at line 1 column 2"
+        );
+
+        let message_err =
+            CoreError::message(r"cannot read C:\Users\Peter\My Projects\app\config.json today");
+        assert_eq!(message_err.client_message(), "cannot read [path] today");
+
+        let json_err = CoreError::Json("invalid json in /home/peter/config.json".to_string());
+        assert_eq!(json_err.client_message(), "invalid json in [path]");
+
+        let benign = CoreError::message("port 5177 is already in use");
+        assert_eq!(benign.client_message(), "port 5177 is already in use");
+    }
+}

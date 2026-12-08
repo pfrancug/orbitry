@@ -48,7 +48,7 @@ pub fn windows_process_tree(root: u32) -> Vec<u32> {
 
 #[cfg(not(windows))]
 pub fn unix_process_tree(root: u32) -> Vec<u32> {
-    let mut cmd = Command::new("ps");
+    let mut cmd = Command::new(crate::process::resolve_tool_or_bogus("ps"));
     cmd.args(["-axo", "pid=,ppid="]);
     hide_console(&mut cmd);
     cmd.stdout(Stdio::piped());
@@ -166,7 +166,7 @@ pub fn wide_to_string(buf: &[u16]) -> String {
 
 #[cfg(windows)]
 pub fn windows_listeners() -> Vec<Listener> {
-    let mut cmd = Command::new("netstat");
+    let mut cmd = Command::new(crate::process::resolve_tool_or_bogus("netstat"));
     cmd.args(["-ano"]);
     hide_console(&mut cmd);
     cmd.stdout(Stdio::piped());
@@ -231,7 +231,7 @@ pub fn port_from_local_addr(local: &str) -> Option<u16> {
 
 #[cfg(not(windows))]
 pub fn unix_process_names() -> HashMap<u32, String> {
-    let mut cmd = Command::new("ps");
+    let mut cmd = Command::new(crate::process::resolve_tool_or_bogus("ps"));
     cmd.args(["-axo", "pid=,comm="]);
     hide_console(&mut cmd);
     cmd.stdout(Stdio::piped());
@@ -270,7 +270,7 @@ pub fn run_hidden_listeners(
     args: &[&str],
     parse: fn(&str) -> Vec<Listener>,
 ) -> Option<Vec<Listener>> {
-    let mut cmd = Command::new(bin);
+    let mut cmd = Command::new(crate::process::resolve_tool_or_bogus(bin));
     cmd.args(args);
     hide_console(&mut cmd);
     cmd.stdout(Stdio::piped());

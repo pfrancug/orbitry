@@ -28,8 +28,6 @@ mod swift;
 mod util;
 mod warnings;
 
-pub mod domains;
-
 pub use app_autostart::{
     default_autostart_script, prune_autostart_apps, resolve_autostart_entries,
     resolve_autostart_script, run_app_autostart, AppAutostartEvent, AppAutostartOutcome,

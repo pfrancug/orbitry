@@ -126,8 +126,7 @@ fn git(dir: &Path, args: &[&str]) -> Option<String> {
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        command.creation_flags(CREATE_NO_WINDOW);
+        command.creation_flags(crate::util::CREATE_NO_WINDOW);
     }
     let output = command.output().ok()?;
     if !output.status.success() {

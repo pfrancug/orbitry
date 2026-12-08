@@ -113,3 +113,76 @@ pub fn verify_checksums_signature(
                 .to_string()
         })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn decode_pubkey_hex_valid() {
+        let expected: [u8; 32] = std::array::from_fn(|index| index as u8);
+        let hex = "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f";
+        assert_eq!(decode_pubkey_hex(hex).unwrap(), expected);
+        assert_eq!(decode_pubkey_hex(&hex.to_uppercase()).unwrap(), expected);
+        assert_eq!(decode_pubkey_hex(&format!("  {hex}\n")).unwrap(), expected);
+    }
+
+    #[test]
+    fn decode_pubkey_hex_rejects_bad_shapes() {
+        // Odd length and non-hex are "not valid hex"; wrong byte counts
+        // (including empty) are the 32-byte error.
+        for (input, fragment) in [
+            ("0".repeat(63), "not valid hex"),
+            (format!("zz{}", "00".repeat(31)), "not valid hex"),
+            ("00".repeat(31), "32 bytes"),
+            ("00".repeat(33), "32 bytes"),
+            (String::new(), "32 bytes"),
+        ] {
+            let err = decode_pubkey_hex(&input).unwrap_err();
+            assert!(err.contains(fragment), "input {input:?}: {err}");
+        }
+    }
+
+    fn generated_keypair(rng: &ring::rand::SystemRandom) -> ring::signature::Ed25519KeyPair {
+        let pkcs8 = ring::signature::Ed25519KeyPair::generate_pkcs8(rng)
+            .expect("generate test keypair pkcs8");
+        ring::signature::Ed25519KeyPair::from_pkcs8(pkcs8.as_ref()).expect("load generated keypair")
+    }
+
+    fn pubkey_bytes(pair: &ring::signature::Ed25519KeyPair) -> [u8; 32] {
+        use ring::signature::KeyPair;
+        pair.public_key()
+            .as_ref()
+            .try_into()
+            .expect("32-byte public key")
+    }
+
+    #[test]
+    fn verify_checksums_signature_valid_and_tampered() {
+        // Keypair generated in-test via ring; no fixture key material.
+        let rng = ring::rand::SystemRandom::new();
+        let pair = generated_keypair(&rng);
+        let pubkey = pubkey_bytes(&pair);
+        let checksums = b"e3b0c442  orbitry.exe\n";
+        let signature = pair.sign(checksums);
+
+        assert!(verify_checksums_signature(&pubkey, checksums, signature.as_ref()).is_ok());
+
+        let tampered = b"e3b0c442  evil.exe\n";
+        let err = verify_checksums_signature(&pubkey, tampered, signature.as_ref()).unwrap_err();
+        assert!(err.contains("did not verify"), "{err}");
+
+        let mut flipped = signature.as_ref().to_vec();
+        flipped[0] ^= 0xff;
+        let err = verify_checksums_signature(&pubkey, checksums, &flipped).unwrap_err();
+        assert!(err.contains("did not verify"), "{err}");
+
+        let err = verify_checksums_signature(&pubkey, checksums, &signature.as_ref()[..63])
+            .unwrap_err();
+        assert!(err.contains("unexpected length"), "{err}");
+
+        let other = generated_keypair(&rng);
+        let other_pubkey = pubkey_bytes(&other);
+        assert!(verify_checksums_signature(&other_pubkey, checksums, signature.as_ref()).is_err());
+    }
+}

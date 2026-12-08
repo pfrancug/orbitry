@@ -193,10 +193,11 @@ pub fn apply_detach_flags(cmd: &mut Command) {
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
         const CREATE_BREAKAWAY_FROM_JOB: u32 = 0x0100_0000;
-        cmd.creation_flags(CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP | CREATE_BREAKAWAY_FROM_JOB);
+        cmd.creation_flags(
+            crate::util::CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP | CREATE_BREAKAWAY_FROM_JOB,
+        );
     }
     #[cfg(unix)]
     {
@@ -214,22 +215,20 @@ pub fn apply_detach_flags(cmd: &mut Command) {
 
 #[cfg(windows)]
 pub fn create_no_window_flags() -> u32 {
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    CREATE_NO_WINDOW
+    crate::util::CREATE_NO_WINDOW
 }
 
+#[cfg(windows)]
 pub fn detach_creation_flags() -> u32 {
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
     const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
     const CREATE_BREAKAWAY_FROM_JOB: u32 = 0x0100_0000;
-    CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP | CREATE_BREAKAWAY_FROM_JOB
+    crate::util::CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP | CREATE_BREAKAWAY_FROM_JOB
 }
 
 #[cfg(windows)]
 pub fn detach_creation_flags_no_breakaway() -> u32 {
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
     const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
-    CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP
+    crate::util::CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP
 }
 
 pub fn apply_detach_flags_tokio(cmd: &mut tokio::process::Command) {

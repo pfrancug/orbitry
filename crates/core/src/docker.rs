@@ -465,9 +465,13 @@ async fn run_docker(program: &str, args: &[String], max: Duration) -> CoreResult
 }
 
 fn hidden_command(program: &str) -> Command {
+    // Resolve both `cmd` and the Docker program to absolute paths first,
+    // so a bare name can never resolve inside a project cwd; unresolved
+    // tools fail closed on a bogus absolute path (see `resolve_tool_or_bogus`).
+    let program = crate::process::resolve_tool_or_bogus(program);
     let mut cmd = if cfg!(windows) {
-        let mut command = Command::new("cmd");
-        command.args(["/C", program]);
+        let mut command = Command::new(crate::process::resolve_tool_or_bogus("cmd.exe"));
+        command.arg("/C").arg(&program);
         #[cfg(windows)]
         {
             command.creation_flags(create_no_window_flags());

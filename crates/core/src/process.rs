@@ -279,7 +279,7 @@ fn tool_candidates(dir: &Path, name: &str) -> Vec<PathBuf> {
 /// locations are consulted, so a planted executable in the project
 /// directory can never shadow the real tool. Absolute inputs are
 /// canonicalized; relative paths are refused. `None` when not found.
-fn resolve_tool(name: &str) -> Option<PathBuf> {
+pub(crate) fn resolve_tool(name: &str) -> Option<PathBuf> {
     let path = Path::new(name);
     if path.is_absolute() {
         return canonical_file(path);
@@ -306,7 +306,7 @@ fn resolve_tool(name: &str) -> Option<PathBuf> {
 /// proved absent (it is searched last), used as the program when a
 /// tool cannot be resolved: spawning it fails instead of ever falling
 /// back to a bare name looked up in the project cwd.
-fn bogus_tool_path(name: &str) -> PathBuf {
+pub(crate) fn bogus_tool_path(name: &str) -> PathBuf {
     let file = Path::new(name)
         .file_name()
         .map(|file| file.to_string_lossy().into_owned())
@@ -319,6 +319,14 @@ fn bogus_tool_path(name: &str) -> PathBuf {
         .ok()
         .and_then(|exe| exe.parent().map(|parent| parent.join(&file)))
         .unwrap_or_else(|| PathBuf::from(file))
+}
+
+/// Resolve `name` to an absolute path, or to a bogus absolute system
+/// path when it cannot be resolved (spawn then fails closed instead of
+/// ever falling back to a bare name). Shared by every bare-name spawn
+/// site in core (`kill`, Docker, port listeners).
+pub(crate) fn resolve_tool_or_bogus(name: &str) -> PathBuf {
+    resolve_tool(name).unwrap_or_else(|| bogus_tool_path(name))
 }
 
 fn cmd_exe_path() -> PathBuf {
@@ -417,9 +425,9 @@ fn path_with_node_bins(start: &Path) -> std::ffi::OsString {
 pub fn kill_process_tree(pid: u32) -> CoreResult<()> {
     #[cfg(windows)]
     {
-        let _ = std::process::Command::new("taskkill")
+        let _ = std::process::Command::new(resolve_tool_or_bogus("taskkill"))
             .args(["/T", "/F", "/PID", &pid.to_string()])
-            .creation_flags(0x0800_0000)
+            .creation_flags(crate::util::CREATE_NO_WINDOW)
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .status()
@@ -428,7 +436,7 @@ pub fn kill_process_tree(pid: u32) -> CoreResult<()> {
     }
     #[cfg(unix)]
     {
-        let _ = std::process::Command::new("kill")
+        let _ = std::process::Command::new(resolve_tool_or_bogus("kill"))
             .args(["-TERM", &format!("-{pid}")])
             .status();
         Ok(())
@@ -442,7 +450,7 @@ pub fn kill_process_tree_force(pid: u32) -> CoreResult<()> {
     }
     #[cfg(unix)]
     {
-        let _ = std::process::Command::new("kill")
+        let _ = std::process::Command::new(resolve_tool_or_bogus("kill"))
             .args(["-KILL", &format!("-{pid}")])
             .status();
         Ok(())

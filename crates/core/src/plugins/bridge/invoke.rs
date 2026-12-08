@@ -1,5 +1,10 @@
 use super::*;
 
+/// Cap on bridge stdout bytes retained in memory. The reader keeps
+/// draining (and discarding) past the cap so the child never blocks on
+/// a full pipe, then the overflow is reported as an error below.
+const MAX_STDOUT_BYTES: usize = 4 * 1024 * 1024;
+
 pub fn invoke_plugin(node: &Path, plugin: &Path, cwd: &Path) -> CoreResult<BridgeResult> {
     // Resolve both executables to absolute canonical paths before spawning;
     // the plugin receives the project dir as an argument, and the child
@@ -29,11 +34,27 @@ pub fn invoke_plugin(node: &Path, plugin: &Path, cwd: &Path) -> CoreResult<Bridg
     let stdout = child.stdout.take();
     let reader = thread::spawn(move || {
         use std::io::Read;
-        let mut buf = String::new();
+        let mut bytes: Vec<u8> = Vec::new();
+        let mut overflow = false;
         if let Some(mut stream) = stdout {
-            let _ = stream.read_to_string(&mut buf);
+            let mut chunk = [0u8; 8192];
+            loop {
+                match stream.read(&mut chunk) {
+                    Ok(0) => break,
+                    Ok(count) => {
+                        if bytes.len() < MAX_STDOUT_BYTES {
+                            let take = (MAX_STDOUT_BYTES - bytes.len()).min(count);
+                            bytes.extend_from_slice(&chunk[..take]);
+                            overflow |= count > take;
+                        } else {
+                            overflow = true;
+                        }
+                    }
+                    Err(_) => break,
+                }
+            }
         }
-        buf
+        (bytes, overflow)
     });
 
     let deadline = Instant::now() + TIMEOUT;
@@ -53,7 +74,11 @@ pub fn invoke_plugin(node: &Path, plugin: &Path, cwd: &Path) -> CoreResult<Bridg
         }
         thread::sleep(Duration::from_millis(20));
     };
-    let output = reader.join().unwrap_or_default();
+    let (bytes, overflow) = reader.join().unwrap_or_default();
+    if overflow {
+        return Err(CoreError::message("plugin output exceeds maximum size"));
+    }
+    let output = String::from_utf8(bytes).unwrap_or_default();
     let line = output
         .lines()
         .rev()
@@ -80,7 +105,7 @@ pub fn kill_tree(pid: u32) {
         if let Some(taskkill) = system_tool("taskkill.exe") {
             let _ = Command::new(taskkill)
                 .args(["/T", "/F", "/PID", &pid.to_string()])
-                .creation_flags(CREATE_NO_WINDOW)
+                .creation_flags(crate::util::CREATE_NO_WINDOW)
                 .stdout(Stdio::null())
                 .stderr(Stdio::null())
                 .status();

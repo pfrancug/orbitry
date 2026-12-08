@@ -36,8 +36,6 @@ pub const CONCURRENCY: usize = 4;
 
 pub const MAX_WALK_DEPTH: usize = 6;
 
-pub const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-
 pub const CONFIG_FILES: &[&str] = &[
     "vite.config.ts",
     "vite.config.mts",
@@ -160,4 +158,67 @@ pub fn locate_plugin() -> Option<PathBuf> {
     plugin_candidates()
         .into_iter()
         .find(|path| path.is_file() && file_verified(path))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sha256_hex_vectors_and_lf_normalization() {
+        assert_eq!(
+            sha256_hex(b""),
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        );
+        assert_eq!(
+            sha256_hex(b"abc"),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
+        // CRLF and lone CR normalize to LF before hashing.
+        assert_eq!(sha256_hex(b"a\r\nb"), sha256_hex(b"a\nb"));
+        assert_eq!(sha256_hex(b"a\rb"), sha256_hex(b"a\nb"));
+        assert_ne!(sha256_hex(b"a\nb"), sha256_hex(b"a\nc"));
+    }
+
+    #[test]
+    fn embedded_plugin_hash_and_env_allowlist() {
+        assert!(embedded_verified(), "pinned digest must match embedded plugin");
+        assert_eq!(EXPECTED_PLUGIN_SHA256.len(), 64);
+
+        let dir = std::env::temp_dir().join(format!(
+            "orbitry-bridge-hash-test-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&dir).expect("create temp dir");
+        let good = dir.join("index.mjs");
+        fs::write(&good, PLUGIN_JS.as_bytes()).expect("write plugin copy");
+        assert!(file_verified(&good));
+
+        let tampered = dir.join("tampered.mjs");
+        fs::write(&tampered, format!("{PLUGIN_JS}\n// tampered\n")).expect("write tampered copy");
+        assert!(!file_verified(&tampered));
+        assert!(!file_verified(&dir.join("missing.mjs")));
+        let _ = fs::remove_dir_all(&dir);
+
+        assert_eq!(BRIDGE_ENV_ALLOWLIST.len(), 8);
+        for key in [
+            "PATH",
+            "SystemRoot",
+            "windir",
+            "TEMP",
+            "TMP",
+            "TMPDIR",
+            "NODE_ENV",
+            "ORBITRY_CONFIG_BRIDGE",
+        ] {
+            assert!(BRIDGE_ENV_ALLOWLIST.contains(&key), "missing {key}");
+        }
+        for secret in ["AWS_SECRET_ACCESS_KEY", "GITHUB_TOKEN", "DATABASE_URL"] {
+            assert!(!BRIDGE_ENV_ALLOWLIST.contains(&secret), "leaked {secret}");
+        }
+    }
 }

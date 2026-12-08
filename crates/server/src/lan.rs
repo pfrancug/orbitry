@@ -102,3 +102,121 @@ fn split_host_port(value: &str) -> Option<(&str, Option<u16>)> {
         Some((host, port)) => Some((host, Some(port.parse().ok()?))),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::http::HeaderValue;
+
+    const PORT: u16 = 8377;
+
+    fn allowed_ips() -> Vec<IpAddr> {
+        vec![
+            IpAddr::V4(Ipv4Addr::new(192, 168, 1, 20)),
+            IpAddr::V4(Ipv4Addr::new(10, 0, 0, 5)),
+        ]
+    }
+
+    fn headers(name: axum::http::HeaderName, value: &str) -> HeaderMap {
+        let mut headers = HeaderMap::new();
+        headers.insert(name, HeaderValue::from_str(value).unwrap());
+        headers
+    }
+
+    #[test]
+    fn host_allowed_matrix() {
+        let allowed = allowed_ips();
+        for host in [
+            "localhost",
+            "localhost:8377",
+            "LOCALHOST:8377",
+            "localhost.:8377",
+            "127.0.0.1",
+            "127.0.0.1:8377",
+            "[::1]",
+            "[::1]:8377",
+            "192.168.1.20",
+            "192.168.1.20:8377",
+            "10.0.0.5:8377",
+        ] {
+            assert!(host_allowed(host, PORT, &allowed), "expected allowed: {host}");
+        }
+        for host in [
+            "localhost:9999",
+            "127.0.0.1:9999",
+            "192.168.1.20:9999",
+            // Private but not a bound interface: still blocked.
+            "192.168.1.99:8377",
+            "8.8.8.8:8377",
+            "203.0.113.10",
+            "example.com:8377",
+            "evil.localhost:8377",
+            "127.0.0.1:abc",
+            "127.0.0.1:99999",
+            "[::1]:abc",
+            "",
+        ] {
+            assert!(!host_allowed(host, PORT, &allowed), "expected blocked: {host}");
+        }
+    }
+
+    #[test]
+    fn origin_allowed_matrix() {
+        let allowed = allowed_ips();
+        for origin in [
+            "http://localhost:8377",
+            "http://127.0.0.1:8377",
+            "http://192.168.1.20:8377",
+            "http://192.168.1.20:8377/dashboard",
+            "http://[::1]:8377",
+            "http://10.0.0.5:8377",
+        ] {
+            assert!(origin_allowed(origin, PORT, &allowed), "expected allowed: {origin}");
+        }
+        for origin in [
+            "http://8.8.8.8:8377",
+            "http://192.168.1.99:8377",
+            "http://evil.example:8377",
+            "http://localhost:9999",
+            "localhost:8377",
+            "",
+        ] {
+            assert!(!origin_allowed(origin, PORT, &allowed), "expected blocked: {origin}");
+        }
+    }
+
+    #[test]
+    fn header_wrappers_missing_and_present() {
+        let allowed = allowed_ips();
+        // Host is required; Origin is optional (non-browser clients).
+        assert!(!host_header_allowed(&HeaderMap::new(), PORT, &allowed));
+        assert!(origin_header_allowed(&HeaderMap::new(), PORT, &allowed));
+
+        assert!(host_header_allowed(
+            &headers(HOST, "127.0.0.1:8377"),
+            PORT,
+            &allowed
+        ));
+        assert!(!host_header_allowed(
+            &headers(HOST, "8.8.8.8:8377"),
+            PORT,
+            &allowed
+        ));
+        assert!(!host_header_allowed(
+            &headers(HOST, "127.0.0.1:9999"),
+            PORT,
+            &allowed
+        ));
+
+        assert!(origin_header_allowed(
+            &headers(ORIGIN, "http://127.0.0.1:8377"),
+            PORT,
+            &allowed
+        ));
+        assert!(!origin_header_allowed(
+            &headers(ORIGIN, "http://8.8.8.8:8377"),
+            PORT,
+            &allowed
+        ));
+    }
+}

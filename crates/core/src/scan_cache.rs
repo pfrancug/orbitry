@@ -85,6 +85,7 @@ fn fingerprints_compatible(stored: &str, current: &str) -> bool {
     };
     stored.get("roots") == current.get("roots")
         && stored.get("patterns") == current.get("patterns")
+        && stored.get("ahkPlugin") == current.get("ahkPlugin")
         && stored.get("configBridge") == current.get("configBridge")
         && stored.get("bridgeOptInRoots") == current.get("bridgeOptInRoots")
         && stored.get("bridgeOptInProjects") == current.get("bridgeOptInProjects")

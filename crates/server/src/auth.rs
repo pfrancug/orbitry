@@ -42,7 +42,7 @@ pub struct AuthState {
     sessions: Mutex<HashMap<String, i64>>,
     failures: Mutex<HashMap<String, FailBucket>>,
     sessions_path: PathBuf,
-    load_error: Option<CoreError>,
+    load_error: Mutex<Option<CoreError>>,
 }
 
 impl AuthState {
@@ -53,21 +53,40 @@ impl AuthState {
             sessions: Mutex::new(sessions),
             failures: Mutex::new(HashMap::new()),
             sessions_path,
-            load_error,
+            load_error: Mutex::new(load_error),
         }
     }
 
     /// Present-but-corrupt/unreadable sessions file error from startup, if any.
-    /// A missing file is not an error: it loads as no sessions.
-    pub fn load_error(&self) -> Option<&CoreError> {
-        self.load_error.as_ref()
+    /// A missing file is not an error: it loads as no sessions. Cleared by
+    /// the first successful sessions save (see `persist_sessions`), so the
+    /// server can retire its startup warning without a restart.
+    pub fn load_error(&self) -> Option<CoreError> {
+        self.load_error
+            .lock()
+            .ok()
+            .and_then(|slot| slot.clone())
+    }
+
+    /// Save sessions and, on success, clear any startup load error: the
+    /// file on disk now holds valid sessions again.
+    fn persist_sessions(&self, sessions: &HashMap<String, i64>) -> Result<(), String> {
+        match save_sessions(&self.sessions_path, sessions) {
+            Ok(()) => {
+                if let Ok(mut slot) = self.load_error.lock() {
+                    *slot = None;
+                }
+                Ok(())
+            }
+            Err(err) => Err(err),
+        }
     }
 
     pub fn invalidate_all(&self) {
         if let Ok(mut sessions) = self.sessions.lock() {
             sessions.clear();
         }
-        if let Err(err) = save_sessions(&self.sessions_path, &HashMap::new()) {
+        if let Err(err) = self.persist_sessions(&HashMap::new()) {
             eprintln!("orbitry: sessions: saving cleared sessions failed: {err}");
         }
     }
@@ -81,14 +100,14 @@ impl AuthState {
             .map_err(|_| "session lock failed".to_string())?;
         sessions.retain(|_, exp| *exp > now_ms());
         sessions.insert(hash_session_token(&token), expires_at);
-        save_sessions(&self.sessions_path, &sessions)?;
+        self.persist_sessions(&sessions)?;
         Ok(token)
     }
 
     pub fn revoke_session(&self, token: &str) {
         if let Ok(mut sessions) = self.sessions.lock() {
             sessions.remove(&hash_session_token(token));
-            if let Err(err) = save_sessions(&self.sessions_path, &sessions) {
+            if let Err(err) = self.persist_sessions(&sessions) {
                 eprintln!("orbitry: sessions: saving sessions failed: {err}");
             }
         }
@@ -105,7 +124,7 @@ impl AuthState {
             Some(exp) if *exp > now => true,
             Some(_) => {
                 sessions.remove(&token_hash);
-                if let Err(err) = save_sessions(&self.sessions_path, &sessions) {
+                if let Err(err) = self.persist_sessions(&sessions) {
                     eprintln!("orbitry: sessions: saving sessions failed: {err}");
                 }
                 false
@@ -297,7 +316,21 @@ fn save_sessions(path: &Path, sessions: &HashMap<String, i64>) -> Result<(), Str
         })
         .collect();
     let json = serde_json::to_string_pretty(&items).map_err(|err| err.to_string())?;
-    fs::write(path, json + "\n").map_err(|err| format!("write {}: {err}", path.display()))
+    // Atomic replace (same tmp+rename pattern as the scan cache): a
+    // crash mid-write leaves the previous sessions file intact instead
+    // of a truncated one.
+    let tmp = path.with_extension("json.tmp");
+    fs::write(&tmp, json + "\n").map_err(|err| format!("write {}: {err}", tmp.display()))?;
+    if path.exists() {
+        if let Err(err) = fs::remove_file(path) {
+            let _ = fs::remove_file(&tmp);
+            return Err(format!("replace {}: {err}", path.display()));
+        }
+    }
+    fs::rename(&tmp, path).map_err(|err| {
+        let _ = fs::remove_file(&tmp);
+        format!("rename {}: {err}", path.display())
+    })
 }
 
 fn urlencoding_minimal(value: &str) -> String {
@@ -325,4 +358,155 @@ pub struct AuthStatus {
     pub authenticated: bool,
     pub loopback: bool,
     pub lan_required: bool,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    fn temp_config(tag: &str) -> (PathBuf, PathBuf) {
+        static COUNTER: AtomicU64 = AtomicU64::new(0);
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!(
+            "orbitry-auth-{tag}-{}-{nanos}-{}",
+            std::process::id(),
+            COUNTER.fetch_add(1, Ordering::Relaxed)
+        ));
+        fs::create_dir_all(&dir).expect("create temp dir");
+        (dir.clone(), dir.join("config.json"))
+    }
+
+    #[test]
+    fn session_issue_validate_revoke_and_persistence() {
+        let (dir, config) = temp_config("lifecycle");
+        let auth = AuthState::new(&config);
+        assert!(auth.load_error().is_none());
+
+        let token = auth.create_session().unwrap();
+        assert_eq!(token.len(), 64);
+        assert!(token.bytes().all(|byte| byte.is_ascii_hexdigit()));
+        assert!(auth.session_valid(&token));
+        assert!(!auth.session_valid("not-the-token"));
+        assert!(!auth.session_valid(""));
+
+        // Only the token hash is persisted, never the raw token.
+        let on_disk = fs::read_to_string(dir.join("sessions.json")).unwrap();
+        assert!(!on_disk.contains(&token));
+        assert!(on_disk.contains(&hash_session_token(&token)));
+
+        let reloaded = AuthState::new(&config);
+        assert!(reloaded.session_valid(&token), "session survives reload");
+
+        reloaded.revoke_session(&token);
+        assert!(!reloaded.session_valid(&token));
+
+        let token2 = reloaded.create_session().unwrap();
+        assert!(reloaded.session_valid(&token2));
+        reloaded.invalidate_all();
+        assert!(!reloaded.session_valid(&token2));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn expired_sessions_dropped_on_load_and_validate() {
+        let (dir, config) = temp_config("expiry");
+        let items = vec![
+            StoredSession {
+                token_hash: hash_session_token("expired-token"),
+                expires_at: now_ms() - 1_000,
+            },
+            StoredSession {
+                token_hash: hash_session_token("live-token"),
+                expires_at: now_ms() + 60_000,
+            },
+        ];
+        fs::write(
+            dir.join("sessions.json"),
+            serde_json::to_string(&items).unwrap(),
+        )
+        .unwrap();
+
+        let auth = AuthState::new(&config);
+        assert!(!auth.session_valid("expired-token"), "dropped at load");
+        assert!(auth.session_valid("live-token"));
+
+        // A session that expires after load is pruned by session_valid.
+        let token = auth.create_session().unwrap();
+        let hash = hash_session_token(&token);
+        auth.sessions.lock().unwrap().insert(hash.clone(), now_ms() - 1);
+        assert!(!auth.session_valid(&token));
+        assert!(!auth.sessions.lock().unwrap().contains_key(&hash));
+        assert!(auth.session_valid("live-token"));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn passphrase_minimum_and_verify() {
+        assert!(hash_password("").unwrap_err().contains("empty"));
+        assert!(hash_password("   ").unwrap_err().contains("empty"));
+        assert!(hash_password("short").unwrap_err().contains("at least 12"));
+        assert!(hash_password("12345678901").unwrap_err().contains("at least 12"));
+        // Length is counted in chars, not bytes: 11 multi-byte chars fail.
+        assert!(hash_password(&"ę".repeat(11)).unwrap_err().contains("at least 12"));
+
+        let hash = hash_password("123456789012").unwrap();
+        assert!(verify_password("123456789012", &hash));
+        assert!(verify_password("  123456789012  ", &hash));
+        assert!(!verify_password("123456789013", &hash));
+        assert!(!verify_password("123456789012", "not-a-hash"));
+    }
+
+    #[test]
+    fn rate_limit_lockout_and_clear() {
+        let (dir, config) = temp_config("ratelimit");
+        let auth = AuthState::new(&config);
+        let ip = "203.0.113.9";
+        for _ in 0..MAX_FAILURES {
+            auth.begin_login_attempt(ip).unwrap();
+        }
+        let err = auth.begin_login_attempt(ip).unwrap_err();
+        assert!(err.contains("Too many failed logins"), "{err}");
+        assert!(err.contains("Try again in"), "{err}");
+
+        // Lockout is per-IP.
+        auth.begin_login_attempt("198.51.100.7").unwrap();
+
+        auth.clear_failures(ip);
+        auth.begin_login_attempt(ip).unwrap();
+        let failures = auth.failures.lock().unwrap();
+        assert_eq!(failures.get(ip).map(|bucket| bucket.count), Some(1));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn rate_limit_lockout_expiry_resets_count() {
+        let (dir, config) = temp_config("lockout-expiry");
+        let auth = AuthState::new(&config);
+        let ip = "203.0.113.10";
+        for _ in 0..MAX_FAILURES {
+            auth.begin_login_attempt(ip).unwrap();
+        }
+        // Simulate LOCKOUT having elapsed (no waiting): a stale lock
+        // resets the counter before the new attempt is counted.
+        {
+            let mut failures = auth.failures.lock().unwrap();
+            let bucket = failures.get_mut(ip).unwrap();
+            bucket.locked_until = Some(Instant::now() - Duration::from_secs(1));
+            bucket.count = 4;
+        }
+        auth.begin_login_attempt(ip).unwrap();
+        let failures = auth.failures.lock().unwrap();
+        let bucket = failures.get(ip).unwrap();
+        assert_eq!(bucket.count, 1);
+        assert!(bucket.locked_until.is_none());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
 }

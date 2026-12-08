@@ -205,6 +205,19 @@ export type OpenInKind = "terminal" | "vscode" | "cursor" | "explorer";
  * `bridge`/`ahk` objects keep the legacy shapes; older servers omit
  * `plugins` entirely and the UI falls back to `bridgeStatus`/`ahkStatus`.
  */
+/**
+ * Runtime/tool presence probe for one plugin (proposal C.2, additive and
+ * optional: absent on older servers). `detail` is a machine code:
+ * `"daemon-unreachable"` | `"windows-only"`.
+ */
+export type PluginRuntimeStatus = {
+  tool: string;
+  version?: string | null;
+  found: boolean;
+  path?: string | null;
+  detail?: string | null;
+};
+
 export type PluginStatus = {
   id: string;
   uiId?: string;
@@ -217,6 +230,7 @@ export type PluginStatus = {
   available: boolean;
   state: string;
   label: string;
+  runtime?: PluginRuntimeStatus;
   bridge?: BridgeStatus;
   ahk?: AhkStatus;
 };
@@ -245,6 +259,15 @@ export type AppConfig = {
   modelsIncludeDocs?: boolean;
   /** Present from 0.14.0. Older configs omit it (treated as true). */
   ahkPlugin?: boolean;
+  /** Technology detector plugins. Older configs omit them (treated as true). */
+  langNode?: boolean;
+  langRust?: boolean;
+  langPython?: boolean;
+  langDocker?: boolean;
+  langSwift?: boolean;
+  langGo?: boolean;
+  /** Git-only scan discovery gate. Older configs omit it (treated as true). */
+  scanGitOnly?: boolean;
   /** Present from 0.16.0. Older configs omit it (treated as false). */
   lanAccess?: boolean;
   /** True when a LAN password hash is stored. Present from 0.16.0. */

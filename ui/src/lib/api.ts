@@ -76,6 +76,13 @@ export function saveConfig(config: {
   openIn?: import("./types").OpenInTargets;
   modelsIncludeDocs?: boolean;
   ahkPlugin?: boolean;
+  langNode?: boolean;
+  langRust?: boolean;
+  langPython?: boolean;
+  langDocker?: boolean;
+  langSwift?: boolean;
+  langGo?: boolean;
+  scanGitOnly?: boolean;
   lanAccess?: boolean;
   lanPassword?: string;
   lanCurrentPassword?: string;

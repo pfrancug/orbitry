@@ -50,6 +50,8 @@ export {
   setLogLimitMb,
   setModelsIncludeDocs,
   setOpenInTarget,
+  setScanGitOnly,
+  setTechPlugin,
 } from "./dashboard/config.svelte";
 export {
   appAutostartEnabled,

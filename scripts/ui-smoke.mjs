@@ -102,7 +102,14 @@ const configState = {
   desktopNotifications: false,
   ignoredProjects: [],
   ahkPlugin: true,
-  bridgeStatus: { state: "disabled", label: "disabled", available: false, node: false, plugin: true },
+  langNode: true,
+  langRust: true,
+  langPython: true,
+  langDocker: true,
+  langSwift: true,
+  langGo: true,
+  scanGitOnly: true,
+  bridgeStatus: { state: "disabled", label: "disabled", available: false, node: true, plugin: true, nodeVersion: "22.11.0", nodePath: "/usr/local/bin/node" },
   ahkStatus: {
     enabled: true,
     available: false,
@@ -116,6 +123,34 @@ const configState = {
       { version: "v2", installed: false, path: null },
     ],
   },
+  plugins: [
+    {
+      id: "config-bridge", uiId: "nodejs", labelKey: "settings.plugin.node", kind: "external-node",
+      configKey: "configBridge", windowsOnly: false, directory: "config-bridge",
+      enabled: false, available: false, state: "disabled", label: "disabled",
+      runtime: { tool: "node", version: "22.11.0", found: true, path: "/usr/local/bin/node" },
+      bridge: { mode: "off", state: "disabled", label: "disabled", available: false, node: true, plugin: true, nodeVersion: "22.11.0", nodePath: "/usr/local/bin/node" },
+    },
+    {
+      id: "ahk", uiId: "ahk", labelKey: "settings.plugin.ahk", kind: "native",
+      configKey: "ahkPlugin", windowsOnly: true, directory: "ahk",
+      enabled: true, available: false, state: "windows-only", label: "Windows only",
+      runtime: { tool: "AutoHotkey", version: null, found: false, path: null, detail: "windows-only" },
+      ahk: { enabled: true, available: false, windows: false, installed: false, label: "Windows only", state: "windows-only", reason: "AutoHotkey runs on Windows only.", interpreters: [{ version: "v1", installed: false, path: null }, { version: "v2", installed: false, path: null }] },
+    },
+    ...[
+      ["node", "settings.plugin.langNode", "langNode", { tool: "node", version: "22.11.0", found: true, path: null }],
+      ["rust", "settings.plugin.langRust", "langRust", { tool: "rustc", version: "1.82.0", found: true, path: null }],
+      ["python", "settings.plugin.langPython", "langPython", { tool: "python", version: null, found: false, path: null }],
+      ["docker", "settings.plugin.langDocker", "langDocker", { tool: "docker", version: "27.3.1", found: true, path: null, detail: "daemon-unreachable" }],
+      ["swift", "settings.plugin.langSwift", "langSwift", null],
+      ["go", "settings.plugin.langGo", "langGo", null],
+    ].map(([id, labelKey, configKey, runtime]) => ({
+      id, uiId: id, labelKey, kind: "native", configKey, windowsOnly: false, directory: id,
+      enabled: true, available: true, state: "available", label: "available",
+      ...(runtime ? { runtime } : {}),
+    })),
+  ],
   autostart: { enabled: true, stale: false },
   lanAccess: false,
   lanPasswordSet: false,
@@ -151,6 +186,18 @@ function applyConfigPut(body) {
       label: body.ahkPlugin ? configState.ahkStatus.label : "disabled",
       state: body.ahkPlugin ? configState.ahkStatus.state : "disabled",
     };
+  }
+  for (const key of ["langNode", "langRust", "langPython", "langDocker", "langSwift", "langGo", "scanGitOnly"]) {
+    if (body[key] != null) {
+      configState[key] = Boolean(body[key]);
+      const entry = (configState.plugins ?? []).find((item) => item.configKey === key);
+      if (entry) {
+        entry.enabled = Boolean(body[key]);
+        entry.available = Boolean(body[key]);
+        entry.state = body[key] ? "available" : "disabled";
+        entry.label = body[key] ? "available" : "disabled";
+      }
+    }
   }
   if (Object.prototype.hasOwnProperty.call(body, "autostartApps")) {
     configState.autostartApps = Array.isArray(body.autostartApps) ? body.autostartApps : [];
@@ -1010,11 +1057,11 @@ async function runSmoke(base) {
     const gitAutostart = await page.locator(".control-panel [data-autostart-section]").count();
     if (gitAutostart) errors.push("Autostart section should be hidden for git-only projects with no scripts");
 
-    // Settings categories + Plugins / Appearance.
+    // Settings categories + Technologies / Appearance.
     await page.goto(`${base}/settings`, { waitUntil: "networkidle" });
     await page.waitForSelector(".settings-nav", { timeout: 10_000 });
     const settingsNav = await page.locator(".settings-nav-btn").allTextContents();
-    for (const label of ["General", "Network", "Appearance", "Open in", "Scanning", "Plugins", "About"]) {
+    for (const label of ["General", "Network", "Appearance", "Open in", "Scanning", "Technologies", "About"]) {
       if (!settingsNav.some((text) => text.trim() === label)) {
         errors.push(`Settings missing category nav button: ${label}`);
       }
@@ -1025,7 +1072,7 @@ async function runSmoke(base) {
     if (!/LAN|password|hasło|Sieć|restart/i.test(networkCard || "")) {
       errors.push(`Network settings card missing expected content: ${networkCard}`);
     }
-    await page.locator(".settings-nav-btn", { hasText: "Plugins" }).click();
+    await page.locator(".settings-nav-btn", { hasText: "Technologies" }).click();
     await page.waitForSelector('[data-plugin="nodejs"]', { timeout: 5_000 });
     const nodeCard = await page.locator('[data-plugin="nodejs"]').textContent().catch(() => "");
     if (!/Node\.js|Vite|Next|Astro|Ports/i.test(nodeCard || "")) {
@@ -1050,6 +1097,155 @@ async function runSmoke(base) {
     if (!(await ahkToggle.count())) errors.push("AutoHotkey plugin card missing on/off toggle");
     else if (!(await ahkToggle.isDisabled())) {
       errors.push("AutoHotkey toggle should be disabled on non-Windows smoke host");
+    }
+    for (const techId of ["node", "rust", "python", "docker", "swift", "go"]) {
+      const techCard = await page.locator(`[data-plugin="${techId}"]`).textContent().catch(() => "");
+      if (!techCard) {
+        errors.push(`Technology plugin card missing: ${techId}`);
+        continue;
+      }
+      if (!/available|disabled|Not detected|Daemon unreachable|Windows only|unknown/i.test(techCard)) {
+        errors.push(`Technology plugin card missing status (${techId}): ${techCard}`);
+      }
+      const techToggle = page.locator(`[data-plugin="${techId}"] input[type="checkbox"]`);
+      if (!(await techToggle.count())) {
+        errors.push(`Technology plugin card missing on/off toggle (${techId})`);
+      } else if (!(await techToggle.isChecked())) {
+        errors.push(`Technology plugin card should start enabled (${techId})`);
+      }
+    }
+
+    // Technologies redesign: title, grid, uniform anatomy, runtime rows,
+    // official links, local brand icons, details disclosures.
+    const pluginsTitle = await page.locator("[data-plugins-title]").textContent().catch(() => "");
+    if ((pluginsTitle || "").trim() !== "Technologies") {
+      errors.push(`Technologies section title mismatch: ${pluginsTitle}`);
+    }
+    const gridCardCount = await page.locator(".plugin-grid [data-plugin]").count();
+    const fixturePluginCount = (configState.plugins ?? []).length;
+    if (gridCardCount !== fixturePluginCount) {
+      errors.push(`Plugin grid card count ${gridCardCount} != plugins payload count ${fixturePluginCount}`);
+    }
+    const cardOffsets = await page.evaluate(() =>
+      [...document.querySelectorAll(".plugin-grid [data-plugin]")].map((el) =>
+        Math.round(el.getBoundingClientRect().top),
+      ),
+    );
+    if (cardOffsets.length >= 4) {
+      if (cardOffsets[0] !== cardOffsets[1]) {
+        errors.push(`Plugin grid first two cards not in same row: ${cardOffsets.join(",")}`);
+      }
+      if (!(cardOffsets[3] > cardOffsets[0])) {
+        errors.push(`Plugin grid fourth card did not wrap to a later row: ${cardOffsets.join(",")}`);
+      }
+    } else {
+      errors.push(`Plugin grid cards missing for offset check: ${cardOffsets.join(",")}`);
+    }
+    const gridNoOverflow = await page.evaluate(
+      () => document.scrollingElement.scrollWidth <= document.scrollingElement.clientWidth,
+    );
+    if (!gridNoOverflow) errors.push("Plugin grid overflows viewport horizontally");
+    const expectedRuntime = {
+      nodejs: ["22.11.0"],
+      ahk: ["Windows only"],
+      node: ["22.11.0"],
+      rust: ["rustc", "1.82.0"],
+      python: ["Not detected"],
+      docker: ["27.3.1"],
+      swift: ["unknown"],
+      go: ["unknown"],
+    };
+    const expectedState = {
+      ahk: "Windows only",
+      python: "Not detected",
+      docker: "Daemon unreachable",
+    };
+    for (const [cardId, fragments] of Object.entries(expectedRuntime)) {
+      const runtimeText = await page
+        .locator(`[data-plugin="${cardId}"] [data-runtime]`)
+        .textContent()
+        .catch(() => "");
+      for (const fragment of fragments) {
+        if (!(runtimeText || "").includes(fragment)) {
+          errors.push(`Runtime row (${cardId}) missing "${fragment}": ${runtimeText}`);
+        }
+      }
+      const stateText = await page
+        .locator(`[data-plugin="${cardId}"] [data-plugin-state]`)
+        .textContent()
+        .catch(() => "");
+      if (!(stateText || "").trim()) errors.push(`Plugin card (${cardId}) missing header state text`);
+      const expected = expectedState[cardId];
+      if (expected && !(stateText || "").includes(expected)) {
+        errors.push(`Header state (${cardId}) missing "${expected}": ${stateText}`);
+      }
+      const toggles = await page.locator(`[data-plugin="${cardId}"] input[type="checkbox"]`).count();
+      if (toggles !== 1) errors.push(`Plugin card (${cardId}) should have exactly one toggle, got ${toggles}`);
+      const iconSvg = await page.locator(`[data-plugin="${cardId}"] .plugin-icon svg`).count();
+      if (!iconSvg) errors.push(`Plugin card (${cardId}) missing local brand icon svg`);
+    }
+    const externalIcons = await page.locator('.plugin-grid .plugin-icon img[src^="http"]').count();
+    if (externalIcons) errors.push(`Plugin icons must be vendored locally, found ${externalIcons} external icon(s)`);
+    const officialLinks = page.locator(".plugin-grid a[data-official-link]");
+    const officialCount = await officialLinks.count();
+    if (officialCount !== 7) errors.push(`Expected 7 official-site links, got ${officialCount}`);
+    const officialHrefs = await officialLinks.evaluateAll((els) => els.map((el) => el.getAttribute("href")));
+    for (const href of [
+      "https://nodejs.org",
+      "https://www.rust-lang.org",
+      "https://www.python.org",
+      "https://www.docker.com",
+      "https://www.swift.org",
+      "https://www.autohotkey.com",
+      "https://go.dev",
+    ]) {
+      if (!officialHrefs.includes(href)) {
+        errors.push(`Official link missing href ${href}: ${officialHrefs.join(",")}`);
+      }
+    }
+    const linkAttrsOk = await officialLinks.evaluateAll((els) =>
+      els.every(
+        (el) => el.getAttribute("target") === "_blank" && (el.getAttribute("rel") || "").includes("noopener"),
+      ),
+    );
+    if (!linkAttrsOk) errors.push("Official links must use target=_blank and rel containing noopener");
+    const bridgeLinks = await page.locator('[data-plugin="nodejs"] a[data-official-link]').count();
+    if (bridgeLinks) errors.push("Config-bridge card must not have an official-site link");
+    for (const cardId of ["nodejs", "ahk", "docker"]) {
+      const btn = page.locator(`[data-plugin="${cardId}"] [data-details-toggle]`);
+      if (!(await btn.count())) {
+        errors.push(`Details disclosure missing (${cardId})`);
+      } else if ((await btn.getAttribute("aria-expanded")) !== "false") {
+        errors.push(`Details disclosure should start collapsed (${cardId})`);
+      }
+    }
+    for (const cardId of ["node", "rust", "python", "swift"]) {
+      const btnCount = await page.locator(`[data-plugin="${cardId}"] [data-details-toggle]`).count();
+      if (btnCount) errors.push(`Details disclosure should be absent (${cardId})`);
+    }
+    await page.locator('[data-plugin="ahk"] [data-details-toggle]').click();
+    await page.waitForTimeout(300);
+    const ahkExpanded = await page.locator('[data-plugin="ahk"] [data-details-toggle]').getAttribute("aria-expanded");
+    if (ahkExpanded !== "true") errors.push(`AHK details did not expand: ${ahkExpanded}`);
+    const ahkDetailVisible = await page
+      .locator('[data-plugin="ahk"] .reveal-inner')
+      .first()
+      .isVisible()
+      .catch(() => false);
+    if (!ahkDetailVisible) errors.push("AHK details region not visible after expand");
+    await page.locator('[data-plugin="nodejs"] [data-details-toggle]').click();
+    await page.waitForTimeout(300);
+    const bridgeExpanded = await page
+      .locator('[data-plugin="nodejs"] [data-details-toggle]')
+      .getAttribute("aria-expanded");
+    if (bridgeExpanded !== "true") errors.push(`Bridge details did not expand: ${bridgeExpanded}`);
+    const bridgeDetailText = await page
+      .locator('[data-plugin="nodejs"] .reveal-inner')
+      .first()
+      .textContent()
+      .catch(() => "");
+    if (!/\/usr\/local\/bin\/node/.test(bridgeDetailText || "")) {
+      errors.push(`Bridge details missing node path: ${bridgeDetailText}`);
     }
 
     // Databases project headers should be distinct from child rows.

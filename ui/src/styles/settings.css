@@ -83,6 +83,12 @@
   font-size: var(--font-size-sm);
 }
 .settings-block { margin: 0; }
+.plugin-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, var(--plugin-card-min)), 1fr));
+  grid-auto-rows: 1fr;
+  gap: var(--space-3);
+}
 .settings-card input,
 .settings-card select,
 .settings-card button {

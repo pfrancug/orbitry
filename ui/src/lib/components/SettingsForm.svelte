@@ -1,13 +1,12 @@
 <script lang="ts">
-  import { addPattern, addRoot, browseFolder, clearLanPassword, dash, removePattern, removeRoot, setAutoCheckUpdates, setLanAccess, setLanPassword, setLogLimitMb, addIgnoredProject, removeIgnoredProject, setDesktopNotifications, setModelsIncludeDocs, setOpenInTarget, setStartWithSystem } from "$lib/dashboard.svelte";
+  import { addPattern, addRoot, browseFolder, clearLanPassword, dash, removePattern, removeRoot, setAhkPlugin, setAutoCheckUpdates, setConfigBridge, setLanAccess, setLanPassword, setLogLimitMb, addIgnoredProject, removeIgnoredProject, setDesktopNotifications, setModelsIncludeDocs, setOpenInTarget, setScanGitOnly, setStartWithSystem, setTechPlugin } from "$lib/dashboard.svelte";
   import { logout } from "$lib/api";
   import { desktopOs, formatCheckedAt, pathsEqual, resolveOpenIn, shortPath } from "$lib/format";
   import { i18n, setLocale, t, type Locale } from "$lib/i18n.svelte";
   import { checkForUpdate, installUpdate, update } from "$lib/update.svelte";
   import type { OpenInKind, ScriptKind, ScriptScope } from "$lib/types";
   import Icon from "./Icon.svelte";
-  import AhkPluginCard from "./plugins/AhkPluginCard.svelte";
-  import NodePluginCard from "./plugins/NodePluginCard.svelte";
+  import PluginCard from "./plugins/PluginCard.svelte";
 
   const CHANGELOG_URL = "https://github.com/pfrancug/orbitry/blob/main/changelog.md";
 
@@ -25,6 +24,71 @@
     (dash.config?.plugins ?? []).find((entry) => entry.id === "ahk")?.ahk
       ?? dash.config?.ahkStatus,
   );
+  function pluginEntry(id: string) {
+    return (dash.config?.plugins ?? []).find((entry) => entry.id === id) ?? null;
+  }
+
+  // Presentation metadata for the uniform Technologies cards, in registry
+  // order. Data comes from the `plugins[]` payload (plus legacy fallbacks
+  // above); toggles write the existing config keys.
+  type PluginDef = {
+    id: string;
+    uiId: string;
+    headingKey: string;
+    purposeKey: string;
+    enableKey: string;
+    officialUrl: string | null;
+  };
+  const pluginDefs: PluginDef[] = [
+    { id: "config-bridge", uiId: "nodejs", headingKey: "settings.bridge", purposeKey: "settings.plugin.bridge.purpose", enableKey: "settings.plugin.bridge.enable", officialUrl: null },
+    { id: "ahk", uiId: "ahk", headingKey: "settings.plugin.ahk", purposeKey: "settings.plugin.ahk.purpose", enableKey: "settings.plugin.ahk.enable", officialUrl: "https://www.autohotkey.com" },
+    { id: "node", uiId: "node", headingKey: "settings.plugin.langNode", purposeKey: "settings.plugin.langNode.purpose", enableKey: "settings.plugin.langNode.enable", officialUrl: "https://nodejs.org" },
+    { id: "rust", uiId: "rust", headingKey: "settings.plugin.langRust", purposeKey: "settings.plugin.langRust.purpose", enableKey: "settings.plugin.langRust.enable", officialUrl: "https://www.rust-lang.org" },
+    { id: "python", uiId: "python", headingKey: "settings.plugin.langPython", purposeKey: "settings.plugin.langPython.purpose", enableKey: "settings.plugin.langPython.enable", officialUrl: "https://www.python.org" },
+    { id: "docker", uiId: "docker", headingKey: "settings.plugin.langDocker", purposeKey: "settings.plugin.langDocker.purpose", enableKey: "settings.plugin.langDocker.enable", officialUrl: "https://www.docker.com" },
+    { id: "swift", uiId: "swift", headingKey: "settings.plugin.langSwift", purposeKey: "settings.plugin.langSwift.purpose", enableKey: "settings.plugin.langSwift.enable", officialUrl: "https://www.swift.org" },
+    { id: "go", uiId: "go", headingKey: "settings.plugin.langGo", purposeKey: "settings.plugin.langGo.purpose", enableKey: "settings.plugin.langGo.enable", officialUrl: "https://go.dev" },
+  ];
+
+  function pluginEnabled(def: PluginDef): boolean {
+    const config = dash.config;
+    if (!config) return false;
+    switch (def.id) {
+      case "config-bridge": return config.configBridge !== "off";
+      case "ahk": return config.ahkPlugin !== false;
+      case "node": return config.langNode !== false;
+      case "rust": return config.langRust !== false;
+      case "python": return config.langPython !== false;
+      case "docker": return config.langDocker !== false;
+      case "swift": return config.langSwift !== false;
+      case "go": return config.langGo !== false;
+      default: return pluginEntry(def.id)?.enabled ?? false;
+    }
+  }
+
+  function togglePlugin(def: PluginDef, enabledOn: boolean) {
+    switch (def.id) {
+      case "config-bridge": void setConfigBridge(enabledOn ? "on" : "off"); break;
+      case "ahk": void setAhkPlugin(enabledOn); break;
+      case "node": void setTechPlugin("langNode", enabledOn); break;
+      case "rust": void setTechPlugin("langRust", enabledOn); break;
+      case "python": void setTechPlugin("langPython", enabledOn); break;
+      case "docker": void setTechPlugin("langDocker", enabledOn); break;
+      case "swift": void setTechPlugin("langSwift", enabledOn); break;
+      case "go": void setTechPlugin("langGo", enabledOn); break;
+      default: break;
+    }
+  }
+
+  function pluginToggleDisabled(def: PluginDef): boolean {
+    return def.id === "ahk" && ahkPluginStatus?.windows === false;
+  }
+
+  function pluginToggleTitle(def: PluginDef): string | undefined {
+    return def.id === "ahk" && ahkPluginStatus?.windows === false
+      ? (ahkPluginStatus.reason ?? undefined)
+      : undefined;
+  }
 
   let category = $state<SettingsCategory>("general");
   let kind = $state<ScriptKind>("dev");
@@ -438,16 +502,42 @@
             />
             {t("settings.modelsIncludeDocs")}
           </label>
+          <p class="settings-hint">{t("settings.scanGitOnlyHint")}</p>
+          <label class="check-row autostart-row">
+            <input
+              type="checkbox"
+              checked={dash.config.scanGitOnly !== false}
+              disabled={dash.saving}
+              onchange={(event) => setScanGitOnly(event.currentTarget.checked)}
+            />
+            {t("settings.scanGitOnly")}
+          </label>
         </section>
       {:else if category === "plugins"}
         <section class="settings-card">
-          <h2 class="settings-heading">{t("settings.plugins.title")}</h2>
+          <h2 class="settings-heading" data-plugins-title>{t("settings.plugins.title")}</h2>
           <p class="settings-hint">{t("settings.plugins.intro")}</p>
         </section>
 
-        <NodePluginCard status={nodePluginStatus} configBridge={dash.config.configBridge} saving={dash.saving} />
-
-        <AhkPluginCard status={ahkPluginStatus} ahkPlugin={dash.config.ahkPlugin} saving={dash.saving} />
+        <div class="plugin-grid">
+          {#each pluginDefs as def (def.id)}
+            <PluginCard
+              uiId={def.uiId}
+              headingKey={def.headingKey}
+              purposeKey={def.purposeKey}
+              enableKey={def.enableKey}
+              officialUrl={def.officialUrl}
+              entry={pluginEntry(def.id)}
+              bridgeStatus={nodePluginStatus}
+              ahkStatus={ahkPluginStatus}
+              enabled={pluginEnabled(def)}
+              saving={dash.saving}
+              toggleDisabled={pluginToggleDisabled(def)}
+              toggleTitle={pluginToggleTitle(def)}
+              onToggle={(enabledOn) => togglePlugin(def, enabledOn)}
+            />
+          {/each}
+        </div>
       {:else if category === "about"}
         <section class="settings-card">
           <h2 class="settings-heading">{t("settings.updates")}</h2>

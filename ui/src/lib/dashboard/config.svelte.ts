@@ -18,6 +18,13 @@ export function withOverrides(next: {
   openIn?: import("../types").OpenInTargets;
   modelsIncludeDocs?: boolean;
   ahkPlugin?: boolean;
+  langNode?: boolean;
+  langRust?: boolean;
+  langPython?: boolean;
+  langDocker?: boolean;
+  langSwift?: boolean;
+  langGo?: boolean;
+  scanGitOnly?: boolean;
   lanAccess?: boolean;
   lanPassword?: string;
   lanCurrentPassword?: string;
@@ -41,6 +48,13 @@ export function withOverrides(next: {
     },
     modelsIncludeDocs: next.modelsIncludeDocs ?? dash.config?.modelsIncludeDocs ?? false,
     ahkPlugin: next.ahkPlugin ?? dash.config?.ahkPlugin ?? true,
+    langNode: next.langNode ?? dash.config?.langNode ?? true,
+    langRust: next.langRust ?? dash.config?.langRust ?? true,
+    langPython: next.langPython ?? dash.config?.langPython ?? true,
+    langDocker: next.langDocker ?? dash.config?.langDocker ?? true,
+    langSwift: next.langSwift ?? dash.config?.langSwift ?? true,
+    langGo: next.langGo ?? dash.config?.langGo ?? true,
+    scanGitOnly: next.scanGitOnly ?? dash.config?.scanGitOnly ?? true,
     lanAccess: next.lanAccess ?? dash.config?.lanAccess ?? false,
     ...(next.lanPassword != null ? { lanPassword: next.lanPassword } : {}),
     ...(next.lanCurrentPassword != null ? { lanCurrentPassword: next.lanCurrentPassword } : {}),
@@ -67,6 +81,13 @@ function applySavedConfig(
     openIn?: import("../types").OpenInTargets;
     modelsIncludeDocs?: boolean;
     ahkPlugin?: boolean;
+    langNode?: boolean;
+    langRust?: boolean;
+    langPython?: boolean;
+    langDocker?: boolean;
+    langSwift?: boolean;
+    langGo?: boolean;
+    scanGitOnly?: boolean;
     lanAccess?: boolean;
   },
   saved: AppConfig,
@@ -96,6 +117,13 @@ function applySavedConfig(
     (!Object.prototype.hasOwnProperty.call(saved, "ahkPlugin") || saved.ahkPlugin == null)
   ) {
     next = { ...next, ahkPlugin: payload.ahkPlugin };
+  }
+  // Technology toggles/scanGitOnly=true are omitted from the saved file;
+  // keep the values we wrote (same pattern as ahkPlugin above).
+  for (const key of ["langNode", "langRust", "langPython", "langDocker", "langSwift", "langGo", "scanGitOnly"] as const) {
+    if (payload[key] != null && (!Object.prototype.hasOwnProperty.call(saved, key) || saved[key] == null)) {
+      next = { ...next, [key]: payload[key] };
+    }
   }
   // lanAccess=false is omitted from the saved file; keep the value we wrote.
   if (
@@ -130,6 +158,13 @@ export async function persist(next: {
   openIn?: import("../types").OpenInTargets;
   modelsIncludeDocs?: boolean;
   ahkPlugin?: boolean;
+  langNode?: boolean;
+  langRust?: boolean;
+  langPython?: boolean;
+  langDocker?: boolean;
+  langSwift?: boolean;
+  langGo?: boolean;
+  scanGitOnly?: boolean;
   lanAccess?: boolean;
   lanPassword?: string;
   lanCurrentPassword?: string;
@@ -263,6 +298,26 @@ export async function setAhkPlugin(enabled: boolean) {
     roots: dash.config.roots,
     scriptPatterns: dash.config.scriptPatterns,
     ahkPlugin: enabled,
+  });
+}
+
+export type TechPluginKey = "langNode" | "langRust" | "langPython" | "langDocker" | "langSwift" | "langGo";
+
+export async function setTechPlugin(key: TechPluginKey, enabled: boolean) {
+  if (!dash.config) return;
+  await persist({
+    roots: dash.config.roots,
+    scriptPatterns: dash.config.scriptPatterns,
+    [key]: enabled,
+  });
+}
+
+export async function setScanGitOnly(enabled: boolean) {
+  if (!dash.config) return;
+  await persist({
+    roots: dash.config.roots,
+    scriptPatterns: dash.config.scriptPatterns,
+    scanGitOnly: enabled,
   });
 }
 

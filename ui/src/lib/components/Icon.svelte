@@ -96,6 +96,12 @@
     <circle cx="6" cy="12" r="1.4" fill="currentColor" stroke="none" />
     <circle cx="12" cy="12" r="1.4" fill="currentColor" stroke="none" />
     <circle cx="18" cy="12" r="1.4" fill="currentColor" stroke="none" />
+  {:else if name === "bridge"}
+    <rect x="3" y="7" width="6" height="10" rx="1.5" />
+    <rect x="15" y="7" width="6" height="10" rx="1.5" />
+    <path d="M9 12h6" />
+    <circle cx="6" cy="12" r="0.8" fill="currentColor" stroke="none" />
+    <circle cx="18" cy="12" r="0.8" fill="currentColor" stroke="none" />
   {:else if name === "db"}
     <ellipse cx="12" cy="6" rx="7" ry="3" />
     <path d="M5 6v6c0 1.7 3.1 3 7 3s7-1.3 7-3V6" />

@@ -5,6 +5,33 @@ All notable changes to Orbitry are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- LAN access sessions are hardened: 256-bit random tokens stored only as SHA-256 hashes, 7-day expiry, Argon2 password hashing with a 12-character minimum enforced on the server and in the UI, re-authentication with the current password before a password is set or cleared while one exists, session invalidation when the password changes or is cleared, and atomic failure counting with a 5-attempt / 60-second lockout checked before password verification. LAN access keeps its documented plain-HTTP tradeoff and shows a trusted-network warning.
+- LAN binds only to loopback and private IPv4 addresses, never to all interfaces, and refuses to come up (with a log line) when LAN is on but no private interface exists. A Host/Origin allowlist is checked for every peer, including loopback; malformed ports and non-IP hosts are rejected, and an absent Origin (non-browser clients) still passes, with the cookie gate applying.
+- Scan progress is two-phase: a counting phase and a final phase are published separately (counter-only updates are coalesced, phase and final updates are forced, and the error path publishes an error snapshot), so a long scan shows progress instead of only completion.
+- Corrupt config, cache, session, and run-registry data now surfaces as a dashboard warning backed by a typed core error instead of silently falling back. A missing file still loads as the silent default; other read or parse failures are reported, while scanner-version or fingerprint mismatches still discard the stale cache silently.
+- Dashboard counts use locale-aware plural forms (one/few/many/other via `Intl.PluralRules`) in Polish and English.
+- Updates can verify a pinned Ed25519 signature: the signature over the exact checksums bytes is verified before any checksum is trusted, and a configured but invalid pinned key fails closed at check, install, and download. Until the key ceremony installs a pinned key, builds without one keep the documented legacy SHA-256-only mode (unsigned updates accepted), and dev builds never update.
+- Plugins now use a single registry layout: one embedded registry describes the built-in plugins and the pinned update key lives in the same plugin area. Plugin status is reported in an aggregated registry field while the legacy per-plugin fields stay in place, so older clients keep working.
+
+### Changed
+
+- The Node config-bridge plugin is opt-in and off by default. Legacy `"auto"` now parses as off — a deliberate fail-safe change for upgraded configs: turn the plugin on explicitly to re-enable it. When on, the plugin runs with a cleared environment (`env_clear` plus an allowlist), the embedded plugin code runs only when its pinned SHA-256 hash matches, and the Node/helper executables are resolved to absolute paths before spawn.
+- AutoHotkey autostart eligibility comes from the AutoHotkey plugin in `plugins/ahk`: core stays technology-agnostic and works through a generic autostart-eligibility marker that is applied only while the plugin is on. Autostart picks are restricted to run kinds or marked scripts on both the server and the UI, with the same default order (dev, then preview, then marked), and legacy bare entries resolve through that default.
+- The details panel was reworked (section order, a shared panel-width token, and explicit LogViewer states), badge popovers got an accessibility pass, and Projects strings moved into the shared i18n modules.
+- Internal reorganization with no intended behavior change: backend monoliths were split into modules with domain facades, the dashboard and format code was split into modules, and the UI CSS and i18n code was split into modules. The API config response shape is now pinned by a fixture check that runs in both the Rust tests and the UI build.
+- CI actions are pinned to full commit SHAs in both workflows and npm dependencies stay exact-pinned. `npm audit` and `cargo audit` run report-only with documented baselines (npm: 2 high — `@sveltejs/kit` <=3.1.0 (GHSA-pfhg-q3qv-9q6r, GHSA-27mw-82g8-phjj, GHSA-3r8g-jcqq-3p5j, GHSA-6cf5-gc4q-fm3x), fixed only by a breaking upgrade to 3.5.1, and `playwright` <1.55.1 (GHSA-7mvr-c777-76hp) at the pinned 1.55.0; and 2 low — `cookie` <0.7.0 (GHSA-pxg6-pf52-xh8x) and `@sveltejs/adapter-static` via `@sveltejs/kit`; Cargo: the `serde_json` and `url` advisories are patched in the lockfile, leaving 6 allowed warnings for unmaintained, unsound, and yanked transitive crates). Playwright for the UI smoke test is a pinned devDependency installed from the lockfile instead of an ad-hoc CI install.
+- UI mega-batch: the Databases and Models tables share one data-grid, focus and keyboard patterns are consistent across controls (visible focus, Escape closes popovers and returns focus), and a token pass applies the shared type/radius/panel-width tokens across pages, the side panel, modals, and popovers.
+
+### Fixed
+
+- Recently used scripts now include running scripts (launch stamps use the server start time, so polling does not bump long-running entries), and autostart save-time validation runs only when the autostart list actually changed.
+- Hardening batch: Compose parsing is deduped into one shared `compose_parse` module used by both the Docker and database detection code, update downloads stream with caps (streaming caps on the archive, enforced on Content-Length and per chunk; read caps on checksums and signature bodies) and follow redirects only to allowlisted HTTPS hosts with empty userinfo, security headers (`nosniff`, `Referrer-Policy`, `X-Frame-Options`, partial CSP) are sent on UI responses, log redaction removes secret values at the pump and on read, API errors are generic and no longer leak absolute paths, and the tokio dependency surface was trimmed.
+- CI UI smoke: the mock WebSocket harness and the badge selectors were fixed, and the Rust gates now run before the smoke step so a smoke failure can no longer hide them.
+
 ## [0.16.2] - 2026-12-06
 
 ### Fixed

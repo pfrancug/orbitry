@@ -39,13 +39,15 @@ jobs:
         working-directory: ui
         run: npm ci && npm run build
 
-      # Report-only until the baseline below is fixed: local `npm audit` in ui/
-      # found 1 high, 2 low, 0 moderate/critical (total 3) - @sveltejs/kit
+      # Report-only until the baseline below is fixed: `npm audit` in ui/
+      # found 2 high, 2 low, 0 moderate/critical (total 4) - @sveltejs/kit
       # <=3.1.0 high (GHSA-pfhg-q3qv-9q6r, GHSA-27mw-82g8-phjj,
-      # GHSA-3r8g-jcqq-3p5j, GHSA-6cf5-gc4q-fm3x), cookie <0.7.0 low
-      # (GHSA-pxg6-pf52-xh8x), and @sveltejs/adapter-static low via
-      # @sveltejs/kit. The fix needs a breaking @sveltejs/kit 3.5.1 upgrade;
-      # remove continue-on-error once `npm audit` is clean (tightening TODO).
+      # GHSA-3r8g-jcqq-3p5j, GHSA-6cf5-gc4q-fm3x), playwright <1.55.1 high
+      # (GHSA-7mvr-c777-76hp; pinned at 1.55.0 for the UI smoke harness),
+      # cookie <0.7.0 low (GHSA-pxg6-pf52-xh8x), and
+      # @sveltejs/adapter-static low via @sveltejs/kit. The kit fix needs a
+      # breaking @sveltejs/kit 3.5.1 upgrade; remove continue-on-error once
+      # `npm audit` is clean (tightening TODO).
       - name: npm audit
         working-directory: ui
         continue-on-error: true
@@ -54,11 +56,15 @@ jobs:
       - name: Check Rust
         run: cargo check -p orbitry-core -p orbitry
 
-      # Report-only: no clean local baseline is verified - installing
-      # cargo-audit locally (`cargo install cargo-audit --locked`) timed out
-      # after 170s in-session (killed mid-compile), so a local pass cannot be
-      # claimed. Remove continue-on-error once a clean `cargo audit` run
-      # against the RustSec advisory DB is confirmed (tightening TODO).
+      # Report-only baseline: CI run 47957785138 found 3 vulnerabilities
+      # (serde_json 1.0.154 RUSTSEC-2026-0650/-0649, url 2.5.8
+      # RUSTSEC-2026-0592); Cargo.lock is now patched to serde_json 1.0.157
+      # and url 2.5.9, so no patchable advisories remain. The remaining
+      # baseline is 6 allowed warnings - unmaintained proc-macro-error,
+      # zbus_names, zvariant, zvariant_derive; unsound glib; yanked
+      # pin-project-lite - kept report-only until fixed upstream. Remove
+      # continue-on-error once `cargo audit` is clean against the RustSec
+      # advisory DB (tightening TODO).
       - name: Cargo audit
         continue-on-error: true
         run: |
@@ -69,6 +75,5 @@ jobs:
       # block the Rust checks above from reporting.
       - name: UI smoke
         run: |
-          npm install --no-save --prefix ui playwright@1.55.0
           npx --yes --prefix ui playwright install --with-deps chromium
           node scripts/ui-smoke.mjs

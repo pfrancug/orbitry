@@ -41,6 +41,7 @@
     ahkStatus = null,
     enabled,
     saving,
+    scanning = false,
     onToggle,
   }: {
     uiId: string;
@@ -55,6 +56,8 @@
     ahkStatus?: AhkStatus | null;
     enabled: boolean;
     saving: boolean;
+    /** A project scan is running: every switch is locked and writes nothing. */
+    scanning?: boolean;
     onToggle: (enabled: boolean) => void;
   } = $props();
 
@@ -68,7 +71,7 @@
   let expanded = $state(false);
   let triggerEl = $state<HTMLButtonElement | null>(null);
   let layerEl = $state<HTMLDivElement | null>(null);
-  const detailsId = $derived(`${uiId}-details`);
+  const modalTitleId = $derived(`${uiId}-details-title`);
 
   const runtime = $derived(entry?.runtime ?? null);
   const legacyWindowsOnly = $derived(
@@ -84,16 +87,22 @@
     isNode && (bridge?.status?.state === "node-missing" || (runtime != null && runtime.found === false)),
   );
 
+  // A running scan locks every switch, uniformly across all cards. It is the
+  // first reason, because it applies while it lasts regardless of platform.
+  const scanLocked = $derived(scanning === true);
+
   // One disabled treatment for every card: a short reason on the foot rail.
-  // Only a platform mismatch or a mandatory missing runtime blocks the switch;
-  // an optional tool that is merely absent is reported in the runtime line, so
-  // the plugin can still be enabled ahead of the install.
+  // Only the scan lock, a platform mismatch, or a mandatory missing runtime
+  // blocks the switch; an optional tool that is merely absent is reported in
+  // the runtime line, so the plugin can still be enabled ahead of the install.
   const disabledReason = $derived(
-    windowsOnly
-      ? t("settings.plugin.reason.windowsOnly")
-      : nodeMissing
-        ? t("settings.plugin.langNode.nodeMissing")
-        : null,
+    scanLocked
+      ? t("settings.plugin.reason.scanning")
+      : windowsOnly
+        ? t("settings.plugin.reason.windowsOnly")
+        : nodeMissing
+          ? t("settings.plugin.langNode.nodeMissing")
+          : null,
   );
 
   // Header state derivation (proposal C.3): toggle, applicability, presence.
@@ -102,10 +111,22 @@
     if (!enabled) return { text: t("settings.pluginTech.disabled"), tone: "off" as const };
     if (windowsOnly) return { text: t("settings.plugin.runtime.windowsOnly"), tone: "off" as const };
     if (!runtime) {
-      const legacyLabel = isAhk ? ahkStatus?.label : null;
-      if (legacyLabel) {
-        const available = ahkStatus?.available;
-        return { text: legacyLabel, tone: available ? ("ok" as const) : ("off" as const) };
+      // Legacy AHK payloads ship an English `label` ("available · v1, v2",
+      // "not installed", ...). Map the state instead of printing it verbatim.
+      if (isAhk && ahkStatus) {
+        const mapped =
+          ahkStatus.state === "available"
+            ? t("settings.pluginTech.available")
+            : ahkStatus.state === "disabled"
+              ? t("settings.pluginTech.disabled")
+              : ahkStatus.state === "missing"
+                ? t("settings.plugin.runtime.notDetected")
+                : ahkStatus.state === "windows-only"
+                  ? t("settings.plugin.runtime.windowsOnly")
+                  : null;
+        if (mapped) {
+          return { text: mapped, tone: ahkStatus.available ? ("ok" as const) : ("off" as const) };
+        }
       }
       if (entry) {
         return entry.available
@@ -163,6 +184,29 @@
     return status.error ?? null;
   });
 
+  // The payload ships an English label ("disabled", "available · Node 22", …).
+  // The dialog is localised, so the value is derived from the state instead.
+  const bridgeValue = $derived.by(() => {
+    const status = bridge?.status;
+    if (!status) return t("settings.bridgeUnknown");
+    switch (status.state) {
+      case "available":
+        return t("settings.pluginTech.available");
+      case "disabled":
+        return t("settings.pluginTech.disabled");
+      case "node-missing":
+        return t("settings.plugin.langNode.nodeMissing");
+      case "plugin-missing":
+        return t("settings.pluginMissing");
+      case "opt-in-required":
+        return t("settings.plugin.detail.bridgeOptIn");
+      case "error":
+        return t("settings.plugin.detail.stateError");
+      default:
+        return t("settings.bridgeUnknown");
+    }
+  });
+
   const hasBridgeDetails = $derived(isNode && Boolean(bridgeReason || detailPath));
   const ahkInterpreters = $derived(
     ahkStatus?.interpreters?.length
@@ -174,8 +218,96 @@
   );
   const dockerDaemon = $derived(isDocker && runtime?.detail === "daemon-unreachable");
   const hasDetails = $derived(
-    hasBridgeDetails || isAhk || dockerDaemon || Boolean(detailPath && (isDocker || isSwift)),
+    hasBridgeDetails ||
+      isAhk ||
+      isDocker ||
+      isNode ||
+      Boolean(detailPath && (isDocker || isSwift)) ||
+      runtime != null,
   );
+
+  // Labelled rows for the dialog: everything the card knows, one value per
+  // row. Values that are not known are omitted rather than guessed.
+  type DetailRow = {
+    label: string;
+    value: string;
+    mono?: boolean;
+    title?: string | null;
+    warn?: boolean;
+  };
+
+  const runtimeName = $derived.by(() => {
+    if (runtime?.tool) return runtime.tool;
+    if (isNode) return "node";
+    if (isAhk) return "AutoHotkey";
+    return t(headingKey);
+  });
+
+  const versionText = $derived.by(() => {
+    if (runtime) {
+      if (windowsOnly) return t("settings.plugin.runtime.notApplicable");
+      if (runtime.version) return runtime.version;
+      return runtime.found
+        ? t("settings.plugin.runtime.installed")
+        : t("settings.plugin.runtime.notDetected");
+    }
+    if (isNode && bridge?.status?.nodeVersion) return bridge.status.nodeVersion;
+    if (isAhk) {
+      const installed = ahkInterpreters
+        .filter((item) => item.installed === true || (item.installed == null && Boolean(item.path)))
+        .map((item) => item.version);
+      return installed.length ? installed.join(", ") : t("settings.plugin.runtime.notDetected");
+    }
+    return t("settings.bridgeUnknown");
+  });
+
+  const detailRows = $derived.by((): DetailRow[] => {
+    const rows: DetailRow[] = [
+      { label: t("settings.plugin.detail.status"), value: headerState.text },
+      { label: t("settings.plugin.detail.runtime"), value: runtimeName },
+      { label: t("settings.plugin.detail.version"), value: versionText },
+    ];
+    if (detailPath) {
+      rows.push({
+        label: t("settings.plugin.detail.path"),
+        value: detailPath,
+        mono: true,
+        title: detailPath,
+      });
+    }
+    if (isNode) {
+      const status = bridge?.status;
+      rows.push({
+        label: t("settings.plugin.detail.bridge"),
+        value: bridgeValue,
+        // The server error text is free-form English: keep it as a tooltip
+        // rather than printing it as the row value.
+        title: status?.state === "error" ? (status.error ?? null) : null,
+        warn: Boolean(bridgeReason),
+      });
+      rows.push({
+        label: t("settings.plugin.detail.coverage"),
+        value: t("settings.plugin.langNode.covers"),
+      });
+    }
+    if (isDocker && runtime) {
+      rows.push({
+        label: t("settings.plugin.detail.daemon"),
+        value: dockerDaemon
+          ? t("settings.plugin.runtime.daemonUnreachable")
+          : t("settings.plugin.detail.daemonReachable"),
+        warn: dockerDaemon,
+      });
+    }
+    if (isAhk && ahkStatus?.reason) {
+      rows.push({
+        label: t("settings.plugin.detail.note"),
+        value: ahkStatus.reason,
+        warn: true,
+      });
+    }
+    return rows;
+  });
 
   async function toggleDetails() {
     expanded = !expanded;
@@ -191,15 +323,70 @@
     triggerEl?.focus();
   }
 
+  // The dialog is the only tabbable region while open: Tab and Shift+Tab cycle
+  // inside it, Escape closes it and returns focus to the trigger.
+  function focusables(): HTMLElement[] {
+    if (!layerEl) return [];
+    return Array.from(
+      layerEl.querySelectorAll<HTMLElement>(
+        'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
+      ),
+    ).filter((el) => el.offsetParent !== null || el === document.activeElement);
+  }
+
   function onKeydown(event: KeyboardEvent) {
-    if (event.key === "Escape" && expanded) {
+    if (!expanded) return;
+    if (event.key === "Escape") {
       event.stopPropagation();
+      event.preventDefault();
       closeDetails();
+      return;
     }
+    if (event.key !== "Tab") return;
+    const items = focusables();
+    if (!items.length) {
+      event.preventDefault();
+      layerEl?.focus();
+      return;
+    }
+    const first = items[0];
+    const last = items[items.length - 1];
+    const active = document.activeElement as HTMLElement | null;
+    if (event.shiftKey) {
+      if (active === first || active === layerEl || !layerEl?.contains(active)) {
+        event.preventDefault();
+        last.focus();
+      }
+    } else if (active === last) {
+      event.preventDefault();
+      first.focus();
+    }
+  }
+
+  // Backdrop clicks close; clicks inside the dialog never reach this handler.
+  function onLayerPointer(event: MouseEvent) {
+    if (event.target === event.currentTarget) closeDetails();
+  }
+
+  // A stale click (dispatched before the lock disabled the input) must never
+  // queue a config write: the handler re-checks the lock and the reason, then
+  // restores the input to its saved value.
+  function handleToggle(event: Event & { currentTarget: HTMLInputElement }) {
+    const input = event.currentTarget;
+    const next = input.checked;
+    if (scanLocked || saving || Boolean(disabledReason)) {
+      input.checked = enabled;
+      return;
+    }
+    onToggle(next);
   }
 </script>
 
-<section class="settings-card plugin-card" data-plugin={uiId} onkeydown={onKeydown}>
+<section
+  class="settings-card plugin-card"
+  data-plugin={uiId}
+  data-scan-locked={scanLocked ? "true" : "false"}
+>
   <header class="plugin-head">
     <span class="plugin-icon" aria-hidden="true">
       {#if brandSvg}
@@ -242,72 +429,6 @@
     {#if isNode}
       <p class="plugin-cover" data-node-cover>{t("settings.plugin.langNode.covers")}</p>
     {/if}
-
-    {#if hasDetails}
-      <div
-        id={detailsId}
-        class="plugin-details-layer"
-        class:open={expanded}
-        data-details-layer
-        role="dialog"
-        aria-modal="false"
-        aria-label={t("settings.plugin.details")}
-        aria-hidden={!expanded}
-        inert={!expanded}
-        tabindex="-1"
-        bind:this={layerEl}
-      >
-        <div class="plugin-details-head">
-          <span class="plugin-details-title">{t("settings.plugin.details")}</span>
-          <button
-            class="plugin-details-close"
-            type="button"
-            data-details-close
-            aria-label={t("settings.plugin.detailsClose")}
-            onclick={closeDetails}
-          >
-            <Icon name="close" size={12} />
-          </button>
-        </div>
-        <div class="plugin-details-scroll">
-          <div class="reveal-inner plugin-details-inner">
-            {#if bridgeReason}
-              <p class="plugin-detail-line">{bridgeReason}</p>
-            {/if}
-            {#if isAhk}
-              {#if ahkStatus?.reason}
-                <p class="plugin-detail-line">{ahkStatus.reason}</p>
-              {/if}
-              <ul class="plugin-versions">
-                {#each ahkInterpreters as item (item.version)}
-                  {@const installed =
-                    item.installed === true || (item.installed == null && Boolean(item.path))}
-                  <li class:missing={!installed}>
-                    <strong>AutoHotkey {item.version}</strong>
-                    {#if installed}
-                      <span>{t("settings.plugin.ahk.installed")}</span>
-                      {#if item.path}
-                        <code title={item.path}>{item.path}</code>
-                      {/if}
-                    {:else}
-                      <span>{t("settings.plugin.ahk.notInstalled")}</span>
-                    {/if}
-                  </li>
-                {/each}
-              </ul>
-            {/if}
-            {#if dockerDaemon}
-              <p class="plugin-detail-line">{t("settings.plugin.runtime.daemonUnreachable")}</p>
-            {/if}
-            {#if detailPath && (isNode || isDocker || isSwift)}
-              <p class="plugin-detail-line">
-                <code title={detailPath}>{detailPath}</code>
-              </p>
-            {/if}
-          </div>
-        </div>
-      </div>
-    {/if}
   </div>
 
   {#if hasDetails}
@@ -315,9 +436,8 @@
       class="plugin-details-btn"
       type="button"
       data-details-toggle
-      aria-expanded={expanded}
-      aria-controls={detailsId}
       aria-haspopup="dialog"
+      aria-expanded={expanded}
       tabindex={expanded ? -1 : 0}
       bind:this={triggerEl}
       onclick={toggleDetails}
@@ -328,12 +448,17 @@
   {/if}
 
   <div class="plugin-foot">
-    <label class="plugin-toggle" class:blocked={disabledReason} title={disabledReason ?? undefined}>
+    <label
+      class="plugin-toggle"
+      class:blocked={disabledReason}
+      title={disabledReason ?? undefined}
+    >
       <input
         type="checkbox"
         checked={enabled}
         disabled={saving || Boolean(disabledReason)}
-        onchange={(event) => onToggle(event.currentTarget.checked)}
+        data-plugin-switch
+        onchange={handleToggle}
       />
       {t(enableKey)}
     </label>
@@ -341,6 +466,71 @@
       {disabledReason ?? ""}
     </p>
   </div>
+
+  {#if hasDetails && expanded}
+    <!-- A real modal: fixed to the viewport, so the card grid never moves. -->
+    <div class="plugin-modal-layer" data-details-modal role="presentation" onclick={onLayerPointer}>
+      <div
+        class="plugin-modal"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby={modalTitleId}
+        tabindex="-1"
+        bind:this={layerEl}
+        onkeydown={onKeydown}
+      >
+        <header class="plugin-modal-head">
+          <div class="plugin-modal-title">
+            <span class="plugin-modal-kicker">{t("settings.plugin.details")}</span>
+            <h2 id={modalTitleId} class="plugin-modal-name">{t(headingKey)}</h2>
+          </div>
+          <button
+            class="plugin-modal-close"
+            type="button"
+            data-details-close
+            aria-label={t("settings.plugin.detailsClose")}
+            onclick={closeDetails}
+          >
+            <Icon name="close" size={14} />
+          </button>
+        </header>
+        <div class="plugin-modal-body" data-details-body>
+          <dl class="plugin-modal-rows">
+            {#each detailRows as row (row.label)}
+              <div class="plugin-modal-row" class:warn={row.warn}>
+                <dt>{row.label}</dt>
+                <dd class:mono={row.mono} title={row.title ?? undefined}>{row.value}</dd>
+              </div>
+            {/each}
+            {#if isAhk}
+              <div class="plugin-modal-row">
+                <dt>{t("settings.plugin.detail.interpreters")}</dt>
+                <dd>
+                  <ul class="plugin-modal-list">
+                    {#each ahkInterpreters as item (item.version)}
+                      {@const installed =
+                        item.installed === true || (item.installed == null && Boolean(item.path))}
+                      <li class:missing={!installed}>
+                        <span class="plugin-modal-item-name">AutoHotkey {item.version}</span>
+                        <span class="plugin-modal-item-state">
+                          {installed
+                            ? t("settings.plugin.ahk.installed")
+                            : t("settings.plugin.ahk.notInstalled")}
+                        </span>
+                        {#if installed && item.path}
+                          <code title={item.path}>{item.path}</code>
+                        {/if}
+                      </li>
+                    {/each}
+                  </ul>
+                </dd>
+              </div>
+            {/if}
+          </dl>
+        </div>
+      </div>
+    </div>
+  {/if}
 </section>
 
 <style>
@@ -426,10 +616,182 @@
   .plugin-official:focus-visible {
     color: var(--accent);
   }
-  /* The middle band carries the descriptive lines; it is also the anchor box
-     for the details layer, so the layer can cover it without moving anything. */
+  /* Details open in a real modal fixed to the viewport: the card it was opened
+     from keeps its exact height, and its switch keeps its offset. */
+  .plugin-modal-layer {
+    position: fixed;
+    inset: 0;
+    z-index: 74;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 16px;
+    background: var(--overlay-scrim);
+    backdrop-filter: blur(2px);
+    animation: plugin-scrim-in 160ms ease-out;
+  }
+  .plugin-modal {
+    display: flex;
+    flex-direction: column;
+    width: min(640px, 100%);
+    max-height: 100%;
+    min-height: 0;
+    border: 1px solid var(--line-strong);
+    border-radius: var(--radius-lg);
+    background: var(--surface-popover);
+    box-shadow: var(--shadow);
+    color: var(--text);
+    animation: plugin-modal-in 180ms ease-out;
+  }
+  .plugin-modal:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: -2px;
+  }
+  .plugin-modal-head {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 12px 12px 10px 16px;
+    border-bottom: 1px solid var(--line);
+    flex: none;
+  }
+  .plugin-modal-title {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 0;
+  }
+  .plugin-modal-kicker {
+    font-size: var(--font-size-xs);
+    font-weight: 650;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    color: var(--muted);
+  }
+  .plugin-modal-name {
+    margin: 0;
+    font-size: var(--font-size);
+    font-weight: 650;
+    letter-spacing: -0.01em;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .plugin-modal-close {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: var(--control-h);
+    height: var(--control-h);
+    padding: 0;
+    border: 0;
+    border-radius: var(--radius-xs);
+    background: transparent;
+    color: var(--muted);
+    cursor: pointer;
+    flex: none;
+  }
+  .plugin-modal-close:hover,
+  .plugin-modal-close:focus-visible {
+    color: var(--text);
+    background: rgba(255, 255, 255, 0.06);
+  }
+  /* The body is the only scroller, and only when the content is genuinely
+     taller than the viewport allows. */
+  .plugin-modal-body {
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow-y: auto;
+    overflow-x: hidden;
+    padding: 12px 16px 16px;
+    scrollbar-width: thin;
+    scrollbar-color: var(--line-strong) transparent;
+  }
+  .plugin-modal-rows {
+    display: grid;
+    grid-template-columns: minmax(88px, 116px) minmax(0, 1fr);
+    gap: 8px 16px;
+    margin: 0;
+  }
+  .plugin-modal-row {
+    display: contents;
+  }
+  .plugin-modal-rows dt {
+    font-size: var(--font-size-xs);
+    font-weight: 650;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    color: var(--muted);
+    line-height: 1.5;
+    padding-top: 1px;
+  }
+  .plugin-modal-rows dd {
+    margin: 0;
+    min-width: 0;
+    font-size: var(--font-size-sm);
+    line-height: 1.5;
+    color: var(--text);
+    overflow-wrap: anywhere;
+  }
+  .plugin-modal-row.warn dd {
+    color: var(--warn-text);
+  }
+  .plugin-modal-rows dd.mono {
+    font-family: var(--mono);
+    font-size: var(--font-size-xs);
+    color: var(--text);
+  }
+  .plugin-modal-list {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 6px;
+  }
+  .plugin-modal-list li {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 1px 8px;
+    font-size: var(--font-size-sm);
+    line-height: 1.45;
+  }
+  .plugin-modal-item-name {
+    font-weight: 600;
+    color: var(--text);
+  }
+  .plugin-modal-list li.missing .plugin-modal-item-name {
+    color: var(--muted);
+  }
+  .plugin-modal-item-state {
+    color: var(--muted);
+    font-size: var(--font-size-sm);
+    white-space: nowrap;
+  }
+  .plugin-modal-list code {
+    grid-column: 1 / -1;
+    font-family: var(--mono);
+    font-size: var(--font-size-xs);
+    color: var(--muted);
+    overflow-wrap: anywhere;
+    min-width: 0;
+  }
+  @keyframes plugin-scrim-in {
+    from { opacity: 0; }
+    to { opacity: 1; }
+  }
+  @keyframes plugin-modal-in {
+    from { opacity: 0; transform: translateY(4px) scale(0.995); }
+    to { opacity: 1; transform: none; }
+  }
+  @media (max-width: 760px) {
+    .plugin-modal-layer { padding: 8px; }
+    .plugin-modal { width: 100%; max-height: 100%; }
+    .plugin-modal-rows { grid-template-columns: minmax(0, 1fr); gap: 2px 0; }
+    .plugin-modal-rows dt { padding-top: 6px; }
+  }
   .plugin-body {
-    position: relative;
     display: flex;
     flex-direction: column;
     flex: 1 1 auto;
@@ -464,92 +826,6 @@
     color: var(--muted);
     line-height: 1.4;
   }
-  /* Details live in their own layer over the middle band: absolute, so the
-     grid row height never changes. The layer scrolls on its own when the
-     content is taller than the band the card already reserves. */
-  .plugin-details-layer {
-    position: absolute;
-    inset: 0;
-    z-index: 3;
-    display: flex;
-    flex-direction: column;
-    overflow: hidden;
-    border: 1px solid var(--line-strong);
-    border-radius: var(--radius);
-    background: var(--surface-popover);
-    box-shadow: var(--shadow);
-    opacity: 0;
-    visibility: hidden;
-    pointer-events: none;
-    transition: opacity 160ms ease;
-  }
-  .plugin-details-layer.open {
-    opacity: 1;
-    visibility: visible;
-    pointer-events: auto;
-  }
-  .plugin-details-layer:focus-visible {
-    outline: 2px solid var(--accent);
-    outline-offset: -2px;
-  }
-  .plugin-details-head {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 6px;
-    padding: 0 2px 0 8px;
-    border-bottom: 1px solid var(--line);
-    flex: none;
-  }
-  .plugin-details-title {
-    font-size: var(--font-size-xs);
-    font-weight: 600;
-    letter-spacing: 0.02em;
-    color: var(--text);
-  }
-  .plugin-details-close {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    width: var(--control-h);
-    height: var(--control-h);
-    padding: 0;
-    border: 0;
-    border-radius: var(--radius-xs);
-    background: transparent;
-    color: var(--muted);
-    cursor: pointer;
-    flex: none;
-  }
-  .plugin-details-close:hover,
-  .plugin-details-close:focus-visible {
-    color: var(--text);
-    background: rgba(255, 255, 255, 0.06);
-  }
-  .plugin-details-scroll {
-    flex: 1 1 auto;
-    min-height: 0;
-    overflow-y: auto;
-    overflow-x: hidden;
-    padding: 0.35rem 8px 0.25rem;
-    scrollbar-width: thin;
-    scrollbar-color: var(--line-strong) transparent;
-  }
-  .plugin-details-inner {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr);
-    gap: 0.35rem;
-  }
-  /* The inner block reuses the .reveal-inner hook (visibility/clipping rules
-     from projects.css apply while closed); when the layer is open the content
-     is visible and the scroll container above owns the clipping. */
-  .plugin-details-layer .plugin-details-inner {
-    overflow: visible;
-    transition: none;
-  }
-  .plugin-details-layer.open .plugin-details-inner {
-    visibility: visible;
-  }
   .plugin-details-btn {
     display: inline-flex;
     align-items: center;
@@ -567,49 +843,9 @@
     flex: none;
   }
   .plugin-details-btn:hover { color: var(--text); }
-  .plugin-detail-line {
-    margin: 0;
-    min-width: 0;
-    font-size: var(--font-size-sm);
-    color: var(--muted);
-    line-height: 1.45;
-    overflow-wrap: anywhere;
-  }
-  .plugin-detail-line code,
-  .plugin-versions code {
-    font-family: var(--mono);
-    font-size: var(--font-size-xs);
-    color: var(--text);
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-    display: block;
-    min-width: 0;
-    max-width: 100%;
-  }
-  .plugin-versions {
-    list-style: none;
-    margin: 0;
-    padding: 0;
-    display: grid;
-    grid-template-columns: minmax(0, 1fr);
-    gap: 0.35rem;
-  }
-  .plugin-versions li {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr);
-    gap: 1px;
-    min-width: 0;
-    font-size: var(--font-size-sm);
-    color: var(--muted);
-    line-height: 1.4;
-  }
-  .plugin-versions li strong {
-    color: var(--text);
-    font-weight: 600;
-  }
-  .plugin-versions li.missing strong {
-    color: var(--muted);
+  .plugin-details-btn:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
   }
   /* Uniform foot: the switch always sits in the same place, with one reserved
      line under it for the short disabled reason (empty when the switch works). */
@@ -646,6 +882,10 @@
   }
   @media (prefers-reduced-motion: reduce) {
     .plugin-icon,
-    .plugin-details-layer { transition: none; }
+    .plugin-modal-layer,
+    .plugin-modal {
+      transition: none;
+      animation: none;
+    }
   }
 </style>

@@ -68,6 +68,10 @@
   }
 
   function togglePlugin(def: PluginDef, enabledOn: boolean) {
+    // Scan lock, second line of defence: the card disables its switch while a
+    // scan runs, and this handler refuses the write even if a stale event
+    // reaches it. Nothing is queued; the current value is kept.
+    if (dash.scan?.state === "scanning") return;
     switch (def.id) {
       case "ahk": void setAhkPlugin(enabledOn); break;
       case "node": void setNodePlugin(enabledOn); break;
@@ -522,6 +526,7 @@
               ahkStatus={ahkPluginStatus}
               enabled={pluginEnabled(def)}
               saving={dash.saving}
+              scanning={dash.scan?.state === "scanning"}
               onToggle={(enabledOn) => togglePlugin(def, enabledOn)}
             />
           {/each}

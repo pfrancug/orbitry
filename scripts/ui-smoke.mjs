@@ -1404,8 +1404,8 @@ async function runSmoke(base) {
     if (!/Windows only|available|not installed|disabled|Not installed|Nie zainstalowany/i.test(ahkCard || "")) {
       errors.push(`AutoHotkey plugin card missing status: ${ahkCard}`);
     }
-    if (!/AutoHotkey v1/i.test(ahkCard || "") || !/AutoHotkey v2/i.test(ahkCard || "")) {
-      errors.push(`AutoHotkey plugin card missing per-version rows: ${ahkCard}`);
+    if (!(await page.locator('[data-plugin="ahk"] [data-details-toggle]').count())) {
+      errors.push(`AutoHotkey plugin card missing the details dialog trigger: ${ahkCard}`);
     }
     const ahkToggle = page.locator('[data-plugin="ahk"] input[type="checkbox"]');
     if (!(await ahkToggle.count())) errors.push("AutoHotkey plugin card missing on/off toggle");
@@ -1545,67 +1545,116 @@ async function runSmoke(base) {
         errors.push(`Details disclosure should start collapsed (${cardId})`);
       }
     }
-    for (const cardId of ["rust", "python", "swift"]) {
+    for (const cardId of ["rust", "python"]) {
       const btnCount = await page.locator(`[data-plugin="${cardId}"] [data-details-toggle]`).count();
-      if (btnCount) errors.push(`Details disclosure should be absent (${cardId})`);
+      if (!btnCount) errors.push(`Details button missing on a card with a detected runtime (${cardId})`);
     }
-    await page.locator('[data-plugin="ahk"] [data-details-toggle]').click();
-    await page.waitForTimeout(300);
-    const ahkExpanded = await page.locator('[data-plugin="ahk"] [data-details-toggle]').getAttribute("aria-expanded");
-    if (ahkExpanded !== "true") errors.push(`AHK details did not expand: ${ahkExpanded}`);
-    const ahkDetailVisible = await page
-      .locator('[data-plugin="ahk"] .reveal-inner')
-      .first()
-      .isVisible()
-      .catch(() => false);
-    if (!ahkDetailVisible) errors.push("AHK details region not visible after expand");
-    await page.locator('[data-plugin="node"] [data-details-toggle]').click();
-    await page.waitForTimeout(300);
-    const nodeExpanded = await page
-      .locator('[data-plugin="node"] [data-details-toggle]')
+    const swiftDetails = await page.locator('[data-plugin="swift"] [data-details-toggle]').count();
+    if (swiftDetails) errors.push(`Details button should be absent with nothing to show (swift)`);
+    // Details open a real modal dialog, not an inline layer: the card is never
+    // reflowed, content is readable in labelled rows, and the keyboard works.
+    const inlineLayer = await page.locator("[data-details-layer], .plugin-details-layer").count();
+    if (inlineLayer) errors.push(`Details must not render an inline layer (found ${inlineLayer})`);
+    const openDetails = async (cardId) => {
+      await page.locator(`[data-plugin="${cardId}"] [data-details-toggle]`).click();
+      await page
+        .waitForSelector('[data-details-modal] [role="dialog"]', { timeout: 3_000 })
+        .catch(() => null);
+      await page.waitForTimeout(240);
+    };
+    const clickBackdrop = async () => {
+      await page.mouse.click(4, 4);
+      await page.waitForTimeout(200);
+    };
+    await openDetails("ahk");
+    const ahkExpanded = await page
+      .locator('[data-plugin="ahk"] [data-details-toggle]')
       .getAttribute("aria-expanded");
-    if (nodeExpanded !== "true") errors.push(`Node details did not expand: ${nodeExpanded}`);
-    const nodeDetailText = await page
-      .locator('[data-plugin="node"] .reveal-inner')
-      .first()
-      .textContent()
-      .catch(() => "");
-    if (!/\/usr\/local\/bin\/node/.test(nodeDetailText || "")) {
-      errors.push(`Node details missing node path: ${nodeDetailText}`);
-    }
-    // The variable-length paths served by the fixture must never paint past a
-    // card edge: every <code> path is clamped to one line with an ellipsis and
-    // keeps the full value in its title.
-    await page.locator('[data-plugin="docker"] [data-details-toggle]').click();
-    await page.waitForTimeout(300);
-    const dockerPathVisible = await page
-      .locator('[data-plugin="docker"] .reveal-inner code')
-      .first()
-      .textContent()
-      .catch(() => "");
-    if (!/\/var\/lib\/docker\/overlay2\//.test(dockerPathVisible || "")) {
-      errors.push(`Docker details missing long path: ${dockerPathVisible}`);
-    }
-    const pathOverflow = await page.evaluate(() => {
-      const problems = [];
-      for (const card of document.querySelectorAll(".plugin-grid [data-plugin]")) {
-        const cardRight = card.getBoundingClientRect().right;
-        if (card.scrollWidth > card.clientWidth) {
-          problems.push(`${card.dataset.plugin}:card scrolls (${card.scrollWidth - card.clientWidth}px)`);
-        }
-        for (const code of card.querySelectorAll("code")) {
-          const right = code.getBoundingClientRect().right;
-          if (right > cardRight + 0.5) {
-            problems.push(`${card.dataset.plugin}:path paints ${Math.round(right - cardRight)}px past the card`);
-          }
-          if (!code.getAttribute("title")) {
-            problems.push(`${card.dataset.plugin}:path lost its title attribute`);
-          }
+    if (ahkExpanded !== "true") errors.push(`AHK details did not open: ${ahkExpanded}`);
+    const modalA11y = await page.evaluate(() => {
+      const layer = document.querySelector("[data-details-modal]");
+      const dialog = layer?.querySelector('[role="dialog"]');
+      if (!dialog) return null;
+      const labelId = dialog.getAttribute("aria-labelledby");
+      const label = labelId ? document.getElementById(labelId) : null;
+      return {
+        ariaModal: dialog.getAttribute("aria-modal"),
+        role: dialog.getAttribute("role"),
+        label: label?.textContent?.trim() ?? null,
+        focusedInside: Boolean(dialog.contains(document.activeElement)),
+        rows: [...dialog.querySelectorAll("dl dt")].map((el) => el.textContent.trim()),
+        text: (dialog.textContent || "").replace(/\s+/g, " "),
+      };
+    });
+    if (!modalA11y) {
+      errors.push("Details modal missing");
+    } else {
+      if (modalA11y.ariaModal !== "true") {
+        errors.push(`Details modal must be aria-modal="true", got ${modalA11y.ariaModal}`);
+      }
+      if (modalA11y.role !== "dialog") {
+        errors.push(`Details modal must have role="dialog", got ${modalA11y.role}`);
+      }
+      if (!modalA11y.label || !/AutoHotkey/.test(modalA11y.label)) {
+        errors.push(`Details modal label must name the plugin: ${modalA11y.label}`);
+      }
+      if (!modalA11y.focusedInside) errors.push("Focus must move into the details modal on open");
+      for (const label of ["Status", "Runtime", "Version", "Interpreters"]) {
+        if (!modalA11y.rows.includes(label)) {
+          errors.push(`AHK details modal missing labelled row "${label}": ${modalA11y.rows}`);
         }
       }
-      return problems;
+      if (!/AutoHotkey v1/.test(modalA11y.text) || !/AutoHotkey v2/.test(modalA11y.text)) {
+        errors.push(`AHK details modal missing interpreter rows: ${modalA11y.text}`);
+      }
+    }
+    // Escape closes the dialog and returns focus to the trigger.
+    await page.keyboard.press("Escape");
+    await page.waitForTimeout(220);
+    if (await page.locator("[data-details-modal]").count()) {
+      errors.push("Escape did not close the details modal");
+    }
+    const focusReturned = await page.evaluate(() => {
+      const trigger = document.querySelector('[data-plugin="ahk"] [data-details-toggle]');
+      return Boolean(trigger && document.activeElement === trigger);
     });
-    if (pathOverflow.length) errors.push(...pathOverflow);
+    if (!focusReturned) errors.push("Focus did not return to the details trigger after close");
+    await openDetails("node");
+    const nodeModalText = await page
+      .locator('[data-details-modal] [role="dialog"]')
+      .textContent()
+      .catch(() => "");
+    if (!/\/usr\/local\/bin\/node/.test(nodeModalText || "")) {
+      errors.push(`Node details modal missing node path: ${nodeModalText}`);
+    }
+    for (const label of ["Ports from project configs", "Coverage"]) {
+      const rowCount = await page
+        .locator('[data-details-modal] dt', { hasText: label })
+        .count();
+      if (!rowCount) errors.push(`Node details modal missing "${label}" row`);
+    }
+    // The word "bridge" is banned from the UI: the modal must not surface it,
+    // not even through a raw payload label.
+    if (/\bbridge\b/i.test(nodeModalText || "")) {
+      errors.push(`Node details modal must not contain "bridge": ${nodeModalText}`);
+    }
+    // Backdrop click closes without leaving anything behind.
+    await clickBackdrop();
+    if (await page.locator("[data-details-modal]").count()) {
+      errors.push("Backdrop click did not close the details modal");
+    }
+    await openDetails("docker");
+    const dockerModalText = await page
+      .locator('[data-details-modal] [role="dialog"]')
+      .textContent()
+      .catch(() => "");
+    if (!/\/var\/lib\/docker\/overlay2\//.test(dockerModalText || "")) {
+      errors.push(`Docker details modal missing long path: ${dockerModalText}`);
+    }
+    if (!/Docker daemon/.test(dockerModalText || "") || !/Daemon unreachable/.test(dockerModalText || "")) {
+      errors.push(`Docker details modal missing daemon state: ${dockerModalText}`);
+    }
+    await clickBackdrop();
     // The Node.js plugin is one switch: it writes both existing config keys
     // (langNode and configBridge) in the same config PUT, in both directions.
     const nodeSwitchToggle = page.locator('[data-plugin="node"] .plugin-toggle input[type="checkbox"]');
@@ -1649,6 +1698,115 @@ async function runSmoke(base) {
     if (configState.langNode !== false || configState.configBridge !== "off") {
       errors.push(`Node switch did not persist both keys off: ${configState.langNode}/${configState.configBridge}`);
     }
+
+    // Scan lock: while a scan is running no plugin switch may be enabled and no
+    // stale click may queue a config write. The projects snapshot is switched
+    // to "scanning" and the settings page reloads on that snapshot.
+    const projectsScanSnapshot = mocks["GET /api/projects"].scan;
+    // Baseline: how many switches are disabled for their own (non-scan) reason.
+    const baselineDisabled = await page.locator(".plugin-grid [data-plugin-switch][disabled]").count();
+    mocks["GET /api/projects"].scan = {
+      ...projectsScanSnapshot,
+      state: "scanning",
+      scannedAt: null,
+      startedAt: Date.now(),
+    };
+    await page.goto(`${base}/settings`, { waitUntil: "networkidle" });
+    await page.locator(".settings-nav-btn", { hasText: "Technologies" }).click();
+    await page.waitForSelector('[data-plugin="node"]', { timeout: 5_000 });
+    const lockedState = await page.evaluate(() => {
+      const cards = [...document.querySelectorAll(".plugin-grid [data-plugin]")];
+      return {
+        cards: cards.length,
+        lockedCards: cards.filter((card) => card.getAttribute("data-scan-locked") === "true").length,
+        disabled: cards.filter((card) => card.querySelector("[data-plugin-switch]")?.disabled).length,
+        reasons: cards.map((card) => (card.querySelector("[data-plugin-reason]")?.textContent || "").trim()),
+      };
+    });
+    if (!lockedState.cards) errors.push("Scan lock: no plugin cards rendered");
+    if (lockedState.lockedCards !== lockedState.cards) {
+      errors.push(`Scan lock: ${lockedState.lockedCards}/${lockedState.cards} cards marked locked`);
+    }
+    if (lockedState.disabled !== lockedState.cards) {
+      errors.push(`Scan lock: ${lockedState.disabled}/${lockedState.cards} switches disabled`);
+    }
+    const wrongScanReason = lockedState.reasons.filter((text) => text !== "Scan in progress");
+    if (wrongScanReason.length) {
+      errors.push(`Scan lock reason must be "Scan in progress" on every card: ${JSON.stringify(wrongScanReason)}`);
+    }
+    // A stale change event dispatched straight at the disabled input must be
+    // refused by the handler: no PUT, and the input snaps back to its value.
+    let putsDuringScan = 0;
+    const countScanPut = (req) => {
+      if (req.method() === "PUT" && new URL(req.url()).pathname === "/api/config") putsDuringScan += 1;
+    };
+    page.on("request", countScanPut);
+    const rustBeforeScan = configState.langRust;
+    await page.evaluate(() => {
+      const input = document.querySelector('[data-plugin="rust"] [data-plugin-switch]');
+      input.checked = !input.checked;
+      input.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    await page.waitForTimeout(400);
+    page.off("request", countScanPut);
+    if (putsDuringScan) errors.push(`Scan lock: ${putsDuringScan} config PUT(s) queued while scanning`);
+    if (configState.langRust !== rustBeforeScan) {
+      errors.push(`Scan lock: config value changed while scanning (${rustBeforeScan} -> ${configState.langRust})`);
+    }
+    const rustInputAfter = await page.evaluate(() => {
+      const input = document.querySelector('[data-plugin="rust"] [data-plugin-switch]');
+      return { checked: input.checked, disabled: input.disabled };
+    });
+    if (!rustInputAfter.disabled) errors.push("Scan lock: switch re-enabled without the scan finishing");
+    if (rustInputAfter.checked !== rustBeforeScan) {
+      errors.push("Scan lock: stale click left the switch out of sync with its saved value");
+    }
+    // When the scan finishes the switches return to normal without a reload of
+    // the app: the next poll (700 ms) carries a finished snapshot.
+    mocks["GET /api/projects"].scan = projectsScanSnapshot;
+    await page.waitForTimeout(1600);
+    const unlockedState = await page.evaluate(() => {
+      const cards = [...document.querySelectorAll(".plugin-grid [data-plugin]")];
+      return {
+        cards: cards.length,
+        lockedCards: cards.filter((card) => card.getAttribute("data-scan-locked") === "true").length,
+        disabled: cards.filter((card) => card.querySelector("[data-plugin-switch]")?.disabled).length,
+        reasons: cards.map((card) => (card.querySelector("[data-plugin-reason]")?.textContent || "").trim()),
+      };
+    });
+    if (unlockedState.cards !== lockedState.cards) {
+      errors.push(`Scan lock release remounted the cards (${lockedState.cards} -> ${unlockedState.cards})`);
+    }
+    if (unlockedState.lockedCards) {
+      errors.push(`Scan lock not released after the scan finished: ${unlockedState.lockedCards} cards still locked`);
+    }
+    if (unlockedState.disabled !== baselineDisabled) {
+      errors.push(
+        `Scan lock release left switches disabled: ${unlockedState.disabled} (baseline ${baselineDisabled})`,
+      );
+    }
+    const lingeringReasons = unlockedState.reasons.filter((text) => text === "Scan in progress");
+    if (lingeringReasons.length) errors.push("Scan lock reason still shown after the scan finished");
+    console.log(
+      `scan lock: ${lockedState.cards} cards, ${lockedState.lockedCards} locked, ${lockedState.disabled} switches disabled, reason "${lockedState.reasons[0] ?? ""}", ${putsDuringScan} config PUT(s) | released: ${unlockedState.disabled} disabled (baseline ${baselineDisabled})`,
+    );
+    const rustPutAfterScan = page
+      .waitForRequest(
+        (req) => req.method() === "PUT" && new URL(req.url()).pathname === "/api/config",
+        { timeout: 5_000 },
+      )
+      .catch(() => null);
+    await page.locator('[data-plugin="rust"] [data-plugin-switch]').click();
+    const rustRequestAfterScan = await rustPutAfterScan;
+    if (!rustRequestAfterScan) {
+      errors.push("Switch did not save config after the scan finished");
+    } else {
+      const body = JSON.parse(rustRequestAfterScan.postData() || "{}");
+      if (body.langRust !== false) errors.push(`Switch off after scan must send langRust=false, got ${JSON.stringify(body.langRust)}`);
+    }
+    await page.waitForTimeout(200);
+    // Put the fixture back in its default state for the remaining checks.
+    configState.langRust = true;
 
 
     // Databases project headers should be distinct from child rows.
@@ -1893,37 +2051,33 @@ async function runSmoke(base) {
         out.docOverflow = document.scrollingElement.scrollWidth - document.scrollingElement.clientWidth;
         return out;
       });
-    const pluginLayerRect = (cardId) =>
-      page.evaluate((id) => {
-        const card = document.querySelector(`[data-plugin="${id}"]`);
-        const layer = card?.querySelector("[data-details-layer]");
-        if (!layer) return null;
-        const c = card.getBoundingClientRect();
-        const l = layer.getBoundingClientRect();
+    const modalGeometry = () =>
+      page.evaluate(() => {
+        const dialog = document.querySelector('[data-details-modal] [role="dialog"]');
+        if (!dialog) return null;
+        const r = dialog.getBoundingClientRect();
+        const body = dialog.querySelector("[data-details-body]");
         return {
-          expanded: layer.classList.contains("open"),
-          insideCard:
-            l.left >= c.left - 0.5 &&
-            l.right <= c.right + 0.5 &&
-            l.top >= c.top - 0.5 &&
-            l.bottom <= c.bottom + 0.5,
+          width: Math.round(r.width * 10) / 10,
+          height: Math.round(r.height * 10) / 10,
+          centerX: Math.round((r.left + r.width / 2) * 10) / 10,
+          centerY: Math.round((r.top + r.height / 2) * 10) / 10,
           insideViewport:
-            l.left >= 0 &&
-            l.top >= 0 &&
-            l.right <= window.innerWidth + 0.5 &&
-            l.bottom <= window.innerHeight + 0.5,
-          scrollsY: (() => {
-            const scroller = layer.querySelector(".plugin-details-scroll");
-            return scroller ? scroller.scrollHeight > scroller.clientHeight : false;
-          })(),
+            r.left >= -0.5 &&
+            r.top >= -0.5 &&
+            r.right <= window.innerWidth + 0.5 &&
+            r.bottom <= window.innerHeight + 0.5,
+          scrollsY: body ? body.scrollHeight > body.clientHeight + 1 : false,
+          overflowX: document.scrollingElement.scrollWidth - document.scrollingElement.clientWidth,
         };
-      }, cardId);
+      });
     const pluginWidths = [
       [1920, 1080],
       [1440, 900],
       [1366, 768],
       [1280, 720],
       [760, 900],
+      [721, 900],
     ];
     for (const [width, height] of pluginWidths) {
       await page.setViewportSize({ width, height });
@@ -1947,19 +2101,42 @@ async function runSmoke(base) {
         errors.push(`Plugin card grid scrolls sideways at ${width}x${height}: ${JSON.stringify({ card: closed.cardOverflow, doc: closed.docOverflow })}`);
       }
       const row = [];
+      const pad = width <= 760 ? 16 : 32;
+      const expectedModalWidth = width <= 760 ? width - pad : Math.min(640, width - pad);
       for (const cardId of ["ahk", "node", "docker"]) {
         const closedHeight = closed.cards[cardId];
+        const closedSwitch = closed.switches[cardId];
         await page.locator(`[data-plugin="${cardId}"] [data-details-toggle]`).click();
         await page.waitForTimeout(240);
-        const layer = await pluginLayerRect(cardId);
+        const modal = await modalGeometry();
         const open = await pluginGeometry();
         if (open.cards[cardId] !== closedHeight) {
           errors.push(`Card ${cardId} grew when details opened at ${width}x${height}: ${closedHeight} -> ${open.cards[cardId]}`);
         }
-        if (!layer || !layer.expanded) errors.push(`Details layer ${cardId} did not open at ${width}x${height}`);
-        else {
-          if (!layer.insideCard) errors.push(`Details layer ${cardId} escapes its card at ${width}x${height}`);
-          if (!layer.insideViewport) errors.push(`Details layer ${cardId} escapes the viewport at ${width}x${height}`);
+        if (open.switches[cardId] !== closedSwitch) {
+          errors.push(`Switch ${cardId} moved when details opened at ${width}x${height}: ${closedSwitch} -> ${open.switches[cardId]}`);
+        }
+        if (!modal) {
+          errors.push(`Details modal ${cardId} did not open at ${width}x${height}`);
+        } else {
+          if (!modal.insideViewport) errors.push(`Details modal ${cardId} escapes the viewport at ${width}x${height}`);
+          if (Math.abs(modal.width - expectedModalWidth) > 1) {
+            errors.push(
+              `Details modal width at ${width}x${height} should be ${expectedModalWidth}px, got ${modal.width}`,
+            );
+          }
+          if (Math.abs(modal.centerX - width / 2) > 1) {
+            errors.push(`Details modal not horizontally centred at ${width}x${height}: ${modal.centerX}`);
+          }
+          if (Math.abs(modal.centerY - height / 2) > 1) {
+            errors.push(`Details modal not vertically centred at ${width}x${height}: ${modal.centerY}`);
+          }
+          if (modal.overflowX > 0) {
+            errors.push(`Details modal causes horizontal page scroll at ${width}x${height}: ${modal.overflowX}px`);
+          }
+          if (modal.scrollsY) {
+            errors.push(`Details modal content scrolls at ${width}x${height} although it should fit`);
+          }
         }
         await page.keyboard.press("Escape");
         await page.waitForTimeout(240);
@@ -1967,7 +2144,15 @@ async function runSmoke(base) {
         if (reclosed.cards[cardId] !== closedHeight) {
           errors.push(`Card ${cardId} did not return to its closed height at ${width}x${height}: ${closedHeight} -> ${reclosed.cards[cardId]}`);
         }
-        row.push(`${cardId} ${closedHeight}/${open.cards[cardId]}/${reclosed.cards[cardId]}`);
+        if (JSON.stringify(reclosed.cards) !== JSON.stringify(closed.cards)) {
+          errors.push(`Card heights changed after opening details at ${width}x${height}: ${JSON.stringify(closed.cards)} -> ${JSON.stringify(reclosed.cards)}`);
+        }
+        if (JSON.stringify(reclosed.switches) !== JSON.stringify(closed.switches)) {
+          errors.push(`Switch offsets changed after opening details at ${width}x${height}: ${JSON.stringify(closed.switches)} -> ${JSON.stringify(reclosed.switches)}`);
+        }
+        row.push(
+          `${cardId} ${closedHeight}/${open.cards[cardId]}/${reclosed.cards[cardId]} modal ${modal?.width}x${modal?.height}`,
+        );
       }
       console.log(`plugin geometry ${width}x${height}: height closed/open/re-closed ${row.join(", ")} | switches at ${switchList[0]}px`);
     }

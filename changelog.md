@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.18.3] - 2026-12-09
+
+### Changed
+
+- Every technology on the Technologies panel now turns on and off the same way: one switch per plugin, in the same place, with the same wording and the same reason when it cannot be enabled.
+- Node.js is one plugin with one switch: it covers Node.js projects and also reads development ports from Vite, Next.js and Astro config files. There is no second switch and no separate entry for that capability.
+
+### Fixed
+
+- Opening a plugin's details no longer resizes its card: details appear in a layer above the card, so the row of cards stays put. Enter or Space opens them, Escape closes them and returns focus to the button.
+
 ## [0.18.2] - 2026-12-09
 
 ### Changed

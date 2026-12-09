@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { tick } from "svelte";
   import { t } from "$lib/i18n.svelte";
   import type { AhkStatus, BridgeStatus, PluginStatus } from "$lib/types";
   import Icon from "../Icon.svelte";
@@ -40,8 +41,6 @@
     ahkStatus = null,
     enabled,
     saving,
-    toggleDisabled = false,
-    toggleTitle = undefined,
     onToggle,
   }: {
     uiId: string;
@@ -50,18 +49,12 @@
     enableKey: string;
     officialUrl?: string | null;
     entry?: PluginStatus | null;
-    /** Config bridge folded into the Node.js card: its own toggle and state. */
-    bridge?: {
-      enabled: boolean;
-      status: BridgeStatus | null;
-      saving: boolean;
-      onToggle: (enabled: boolean) => void;
-    } | null;
+    /** Node.js card only: live status of the config-file port reading, which
+     *  rides the same single switch. No separate control. */
+    bridge?: { status: BridgeStatus | null } | null;
     ahkStatus?: AhkStatus | null;
     enabled: boolean;
     saving: boolean;
-    toggleDisabled?: boolean;
-    toggleTitle?: string;
     onToggle: (enabled: boolean) => void;
   } = $props();
 
@@ -73,6 +66,8 @@
   const monogram = $derived(monograms[uiId] ?? "");
 
   let expanded = $state(false);
+  let triggerEl = $state<HTMLButtonElement | null>(null);
+  let layerEl = $state<HTMLDivElement | null>(null);
   const detailsId = $derived(`${uiId}-details`);
 
   const runtime = $derived(entry?.runtime ?? null);
@@ -83,8 +78,27 @@
     runtime?.detail === "windows-only" || legacyWindowsOnly || entry?.state === "windows-only",
   );
 
+  // Node.js is missing on this machine: the single switch stays disabled and
+  // the reason is stated in plain words under it.
+  const nodeMissing = $derived(
+    isNode && (bridge?.status?.state === "node-missing" || (runtime != null && runtime.found === false)),
+  );
+
+  // One disabled treatment for every card: a short reason on the foot rail.
+  // Only a platform mismatch or a mandatory missing runtime blocks the switch;
+  // an optional tool that is merely absent is reported in the runtime line, so
+  // the plugin can still be enabled ahead of the install.
+  const disabledReason = $derived(
+    windowsOnly
+      ? t("settings.plugin.reason.windowsOnly")
+      : nodeMissing
+        ? t("settings.plugin.langNode.nodeMissing")
+        : null,
+  );
+
   // Header state derivation (proposal C.3): toggle, applicability, presence.
   const headerState = $derived.by(() => {
+    if (nodeMissing) return { text: t("settings.bridge.stateNodeMissing"), tone: "warn" as const };
     if (!enabled) return { text: t("settings.pluginTech.disabled"), tone: "off" as const };
     if (windowsOnly) return { text: t("settings.plugin.runtime.windowsOnly"), tone: "off" as const };
     if (!runtime) {
@@ -144,22 +158,11 @@
   const bridgeReason = $derived.by(() => {
     const status = bridge?.status;
     if (!status) return null;
-    if (status.state === "node-missing") return t("settings.nodeMissing");
+    if (status.state === "node-missing") return t("settings.plugin.langNode.nodeMissing");
     if (status.state === "plugin-missing") return t("settings.pluginMissing");
     return status.error ?? null;
   });
 
-  // Bridge row state: the surface that used to sit on its own card.
-  const bridgeState = $derived.by((): { text: string; tone: "ok" | "warn" | "off" } | null => {
-    if (!bridge) return null;
-    if (!bridge.enabled) return { text: t("settings.bridgeOff"), tone: "off" };
-    const state = bridge.status?.state;
-    if (state === "node-missing") return { text: t("settings.bridge.stateNodeMissing"), tone: "warn" };
-    if (state === "enabled" || state === "available") {
-      return { text: t("settings.bridge.stateEnabled"), tone: "ok" };
-    }
-    return { text: t("settings.bridgeUnknown"), tone: "off" };
-  });
   const hasBridgeDetails = $derived(isNode && Boolean(bridgeReason || detailPath));
   const ahkInterpreters = $derived(
     ahkStatus?.interpreters?.length
@@ -173,9 +176,30 @@
   const hasDetails = $derived(
     hasBridgeDetails || isAhk || dockerDaemon || Boolean(detailPath && (isDocker || isSwift)),
   );
+
+  async function toggleDetails() {
+    expanded = !expanded;
+    if (expanded) {
+      await tick();
+      layerEl?.focus();
+    }
+  }
+
+  function closeDetails() {
+    if (!expanded) return;
+    expanded = false;
+    triggerEl?.focus();
+  }
+
+  function onKeydown(event: KeyboardEvent) {
+    if (event.key === "Escape" && expanded) {
+      event.stopPropagation();
+      closeDetails();
+    }
+  }
 </script>
 
-<section class="settings-card plugin-card" data-plugin={uiId}>
+<section class="settings-card plugin-card" data-plugin={uiId} onkeydown={onKeydown}>
   <header class="plugin-head">
     <span class="plugin-icon" aria-hidden="true">
       {#if brandSvg}
@@ -210,10 +234,81 @@
     {/if}
   </header>
 
-  <p class="plugin-purpose">{t(purposeKey)}</p>
-  <p class="plugin-runtime" data-runtime class:dim={!enabled} title={runtimeTitle}>
-    {#if runtimeText}{runtimeText}{:else}— · {t("settings.bridgeUnknown")}{/if}
-  </p>
+  <div class="plugin-body">
+    <p class="plugin-purpose">{t(purposeKey)}</p>
+    <p class="plugin-runtime" data-runtime class:dim={!enabled} title={runtimeTitle}>
+      {#if runtimeText}{runtimeText}{:else}— · {t("settings.bridgeUnknown")}{/if}
+    </p>
+    {#if isNode}
+      <p class="plugin-cover" data-node-cover>{t("settings.plugin.langNode.covers")}</p>
+    {/if}
+
+    {#if hasDetails}
+      <div
+        id={detailsId}
+        class="plugin-details-layer"
+        class:open={expanded}
+        data-details-layer
+        role="dialog"
+        aria-modal="false"
+        aria-label={t("settings.plugin.details")}
+        aria-hidden={!expanded}
+        inert={!expanded}
+        tabindex="-1"
+        bind:this={layerEl}
+      >
+        <div class="plugin-details-head">
+          <span class="plugin-details-title">{t("settings.plugin.details")}</span>
+          <button
+            class="plugin-details-close"
+            type="button"
+            data-details-close
+            aria-label={t("settings.plugin.detailsClose")}
+            onclick={closeDetails}
+          >
+            <Icon name="close" size={12} />
+          </button>
+        </div>
+        <div class="plugin-details-scroll">
+          <div class="reveal-inner plugin-details-inner">
+            {#if bridgeReason}
+              <p class="plugin-detail-line">{bridgeReason}</p>
+            {/if}
+            {#if isAhk}
+              {#if ahkStatus?.reason}
+                <p class="plugin-detail-line">{ahkStatus.reason}</p>
+              {/if}
+              <ul class="plugin-versions">
+                {#each ahkInterpreters as item (item.version)}
+                  {@const installed =
+                    item.installed === true || (item.installed == null && Boolean(item.path))}
+                  <li class:missing={!installed}>
+                    <strong>AutoHotkey {item.version}</strong>
+                    {#if installed}
+                      <span>{t("settings.plugin.ahk.installed")}</span>
+                      {#if item.path}
+                        <code title={item.path}>{item.path}</code>
+                      {/if}
+                    {:else}
+                      <span>{t("settings.plugin.ahk.notInstalled")}</span>
+                    {/if}
+                  </li>
+                {/each}
+              </ul>
+            {/if}
+            {#if dockerDaemon}
+              <p class="plugin-detail-line">{t("settings.plugin.runtime.daemonUnreachable")}</p>
+            {/if}
+            {#if detailPath && (isNode || isDocker || isSwift)}
+              <p class="plugin-detail-line">
+                <code title={detailPath}>{detailPath}</code>
+              </p>
+            {/if}
+          </div>
+        </div>
+      </div>
+    {/if}
+  </div>
 
   {#if hasDetails}
     <button
@@ -222,99 +317,30 @@
       data-details-toggle
       aria-expanded={expanded}
       aria-controls={detailsId}
-      onclick={() => (expanded = !expanded)}
+      aria-haspopup="dialog"
+      tabindex={expanded ? -1 : 0}
+      bind:this={triggerEl}
+      onclick={toggleDetails}
     >
       <span class="chevron" class:open={expanded} aria-hidden="true"></span>
       {t("settings.plugin.details")}
     </button>
-    <div id={detailsId} class="reveal" class:open={expanded}>
-      <div class="reveal-inner plugin-details-inner">
-        {#if bridgeReason}
-          <p class="plugin-detail-line">{bridgeReason}</p>
-        {/if}
-        {#if isAhk}
-          {#if ahkStatus?.reason}
-            <p class="plugin-detail-line">{ahkStatus.reason}</p>
-          {/if}
-          <ul class="plugin-versions">
-            {#each ahkInterpreters as item (item.version)}
-              {@const installed =
-                item.installed === true || (item.installed == null && Boolean(item.path))}
-              <li class:missing={!installed}>
-                <strong>AutoHotkey {item.version}</strong>
-                {#if installed}
-                  <span>{t("settings.plugin.ahk.installed")}</span>
-                  {#if item.path}
-                    <code title={item.path}>{item.path}</code>
-                  {/if}
-                {:else}
-                  <span>{t("settings.plugin.ahk.notInstalled")}</span>
-                {/if}
-              </li>
-            {/each}
-          </ul>
-        {/if}
-        {#if dockerDaemon}
-          <p class="plugin-detail-line">{t("settings.plugin.runtime.daemonUnreachable")}</p>
-        {/if}
-        {#if detailPath && (isNode || isDocker || isSwift)}
-          <p class="plugin-detail-line">
-            <code title={detailPath}>{detailPath}</code>
-          </p>
-        {/if}
-      </div>
-    </div>
   {/if}
 
-  <label class="check-row autostart-row plugin-toggle" title={toggleTitle}>
-    <input
-      type="checkbox"
-      checked={enabled}
-      disabled={saving || toggleDisabled}
-      onchange={(event) => onToggle(event.currentTarget.checked)}
-    />
-    {t(enableKey)}
-  </label>
-
-  {#if bridge && bridgeState}
-    <div class="plugin-bridge" data-bridge>
-      <div class="plugin-bridge-head">
-        <span class="plugin-bridge-title">{t("settings.nodePorts.title")}</span>
-        <span
-          class="plugin-bridge-state"
-          data-bridge-state
-          class:ok={bridgeState.tone === "ok"}
-          class:warn={bridgeState.tone === "warn"}
-        >
-          {bridgeState.text}
-        </span>
-      </div>
-      <ul class="plugin-bridge-list" data-bridge-list>
-        <li>
-          <span class="plugin-bridge-tool">Vite</span>
-          <span class="plugin-bridge-file">{t("settings.nodePorts.vite")}</span>
-        </li>
-        <li>
-          <span class="plugin-bridge-tool">Next.js</span>
-          <span class="plugin-bridge-file">{t("settings.nodePorts.next")}</span>
-        </li>
-        <li>
-          <span class="plugin-bridge-tool">Astro</span>
-          <span class="plugin-bridge-file">{t("settings.nodePorts.astro")}</span>
-        </li>
-      </ul>
-      <label class="plugin-bridge-toggle" title={bridge.status?.error ?? undefined}>
-        <input
-          type="checkbox"
-          data-bridge-toggle
-          checked={bridge.enabled}
-          disabled={bridge.saving}
-          onchange={(event) => bridge?.onToggle(event.currentTarget.checked)}
-        />
-        {t("settings.nodePorts.enable")}
-      </label>
-    </div>
-  {/if}
+  <div class="plugin-foot">
+    <label class="plugin-toggle" class:blocked={disabledReason} title={disabledReason ?? undefined}>
+      <input
+        type="checkbox"
+        checked={enabled}
+        disabled={saving || Boolean(disabledReason)}
+        onchange={(event) => onToggle(event.currentTarget.checked)}
+      />
+      {t(enableKey)}
+    </label>
+    <p class="plugin-reason" data-plugin-reason title={disabledReason ?? undefined}>
+      {disabledReason ?? ""}
+    </p>
+  </div>
 </section>
 
 <style>
@@ -400,6 +426,15 @@
   .plugin-official:focus-visible {
     color: var(--accent);
   }
+  /* The middle band carries the descriptive lines; it is also the anchor box
+     for the details layer, so the layer can cover it without moving anything. */
+  .plugin-body {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    flex: 1 1 auto;
+    min-height: 0;
+  }
   .plugin-purpose {
     margin: 0 0 0.45rem;
     font-size: var(--font-size-sm);
@@ -423,11 +458,104 @@
     max-width: 100%;
   }
   .plugin-runtime.dim { opacity: 0.55; }
+  .plugin-cover {
+    margin: 0.35rem 0 0;
+    font-size: var(--font-size-xs);
+    color: var(--muted);
+    line-height: 1.4;
+  }
+  /* Details live in their own layer over the middle band: absolute, so the
+     grid row height never changes. The layer scrolls on its own when the
+     content is taller than the band the card already reserves. */
+  .plugin-details-layer {
+    position: absolute;
+    inset: 0;
+    z-index: 3;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+    border: 1px solid var(--line-strong);
+    border-radius: var(--radius);
+    background: var(--surface-popover);
+    box-shadow: var(--shadow);
+    opacity: 0;
+    visibility: hidden;
+    pointer-events: none;
+    transition: opacity 160ms ease;
+  }
+  .plugin-details-layer.open {
+    opacity: 1;
+    visibility: visible;
+    pointer-events: auto;
+  }
+  .plugin-details-layer:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: -2px;
+  }
+  .plugin-details-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    padding: 0 2px 0 8px;
+    border-bottom: 1px solid var(--line);
+    flex: none;
+  }
+  .plugin-details-title {
+    font-size: var(--font-size-xs);
+    font-weight: 600;
+    letter-spacing: 0.02em;
+    color: var(--text);
+  }
+  .plugin-details-close {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: var(--control-h);
+    height: var(--control-h);
+    padding: 0;
+    border: 0;
+    border-radius: var(--radius-xs);
+    background: transparent;
+    color: var(--muted);
+    cursor: pointer;
+    flex: none;
+  }
+  .plugin-details-close:hover,
+  .plugin-details-close:focus-visible {
+    color: var(--text);
+    background: rgba(255, 255, 255, 0.06);
+  }
+  .plugin-details-scroll {
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow-y: auto;
+    overflow-x: hidden;
+    padding: 0.35rem 8px 0.25rem;
+    scrollbar-width: thin;
+    scrollbar-color: var(--line-strong) transparent;
+  }
+  .plugin-details-inner {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 0.35rem;
+  }
+  /* The inner block reuses the .reveal-inner hook (visibility/clipping rules
+     from projects.css apply while closed); when the layer is open the content
+     is visible and the scroll container above owns the clipping. */
+  .plugin-details-layer .plugin-details-inner {
+    overflow: visible;
+    transition: none;
+  }
+  .plugin-details-layer.open .plugin-details-inner {
+    visibility: visible;
+  }
   .plugin-details-btn {
     display: inline-flex;
     align-items: center;
     gap: 6px;
     min-height: var(--control-h);
+    margin-top: 0.35rem;
     padding: 0;
     border: 0;
     background: transparent;
@@ -436,21 +564,9 @@
     font-weight: 600;
     cursor: pointer;
     align-self: flex-start;
+    flex: none;
   }
   .plugin-details-btn:hover { color: var(--text); }
-  /* The details disclosure opens with overflow: visible (projects.css), so a
-     long unbreakable path would paint outside the card. Every level of the
-     chain is pinned to the card width; the path itself truncates on one line
-     and keeps the full value in its title. */
-  .reveal {
-    grid-template-columns: minmax(0, 1fr);
-  }
-  .plugin-details-inner {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr);
-    gap: 0.35rem;
-    padding-bottom: 0.35rem;
-  }
   .plugin-detail-line {
     margin: 0;
     min-width: 0;
@@ -495,98 +611,41 @@
   .plugin-versions li.missing strong {
     color: var(--muted);
   }
+  /* Uniform foot: the switch always sits in the same place, with one reserved
+     line under it for the short disabled reason (empty when the switch works). */
+  .plugin-foot {
+    flex: none;
+    margin-top: 0.5rem;
+  }
   .plugin-toggle {
     display: flex;
     align-items: center;
     gap: 0.55rem;
-    margin-top: auto;
-    padding-top: 0.65rem;
+    min-height: var(--control-h);
     font-size: var(--font-size-xs);
   }
   .plugin-toggle input {
     accent-color: var(--accent);
     flex: none;
   }
-  /* Ports row inside the Node.js card: which config files it reads from,
-     its own toggle and one overall state, separated by one hairline. */
-  .plugin-bridge {
-    margin-top: 0.6rem;
-    padding-top: 0.6rem;
-    border-top: 1px solid var(--line);
-    display: grid;
-    grid-template-columns: minmax(0, 1fr);
-    gap: 4px;
-    min-width: 0;
-  }
-  .plugin-bridge-head {
-    display: flex;
-    align-items: baseline;
-    justify-content: space-between;
-    gap: 8px;
-    min-width: 0;
-  }
-  .plugin-bridge-title {
-    font-size: var(--font-size-sm);
-    font-weight: 600;
-    min-width: 0;
-  }
-  .plugin-bridge-state {
-    font-size: var(--font-size-xs);
+  .plugin-toggle.blocked {
     color: var(--muted);
-    font-weight: 550;
-    white-space: nowrap;
-    min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
   }
-  .plugin-bridge-state.ok { color: var(--success-text); }
-  .plugin-bridge-state.warn { color: var(--warn-text); }
-  .plugin-bridge-list {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr);
-    gap: 1px;
-    margin: 2px 0;
-    padding: 0;
-    list-style: none;
-    min-width: 0;
+  .plugin-toggle input:disabled {
+    opacity: 0.5;
   }
-  .plugin-bridge-list li {
-    display: grid;
-    grid-template-columns: 4.25rem minmax(0, 1fr);
-    align-items: baseline;
-    gap: 8px;
-    min-width: 0;
-    font-size: var(--font-size-xs);
-    line-height: 1.35;
-  }
-  .plugin-bridge-tool {
-    color: var(--text);
-    font-weight: 550;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-  .plugin-bridge-file {
-    color: var(--muted);
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-  .plugin-bridge-toggle {
-    display: flex;
-    align-items: center;
-    gap: 0.55rem;
+  .plugin-reason {
     margin: 2px 0 0;
-    min-width: 0;
+    min-height: calc(var(--font-size-xs) * 1.4);
     font-size: var(--font-size-xs);
-    cursor: pointer;
-    overflow-wrap: anywhere;
-  }
-  .plugin-bridge-toggle input {
-    accent-color: var(--accent);
-    flex: none;
+    line-height: 1.4;
+    color: var(--muted);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
   @media (prefers-reduced-motion: reduce) {
-    .plugin-icon { transition: none; }
+    .plugin-icon,
+    .plugin-details-layer { transition: none; }
   }
 </style>

@@ -1356,58 +1356,47 @@ async function runSmoke(base) {
     await page.locator(".settings-nav-btn", { hasText: "Technologies" }).click();
     await page.waitForSelector('[data-plugin="node"]', { timeout: 5_000 });
     const nodeCard = await page.locator('[data-plugin="node"]').textContent().catch(() => "");
-    if (!/Node\.js|Vite|Next|Astro|Ports/i.test(nodeCard || "")) {
-      errors.push(`Node.js plugin card missing expected content: ${nodeCard}`);
+    // One plugin, one switch: the card states the whole coverage in plain words.
+    for (const fragment of [
+      "Node.js",
+      "Vite",
+      "Next.js",
+      "Astro",
+      "Node.js projects, plus dev ports read from Vite, Next.js and Astro config files.",
+    ]) {
+      if (!(nodeCard || "").includes(fragment)) {
+        errors.push(`Node.js plugin card missing "${fragment}": ${nodeCard}`);
+      }
+    }
+    // No split between detection and ports, and no internal wording, is
+    // allowed anywhere on the card.
+    if (/\bbridge\b|\bmostek\b|detection|wykryw/i.test(nodeCard || "")) {
+      errors.push(`Node.js plugin card still exposes a detection/ports split: ${nodeCard}`);
     }
     if (/\bAuto\b/.test(nodeCard || "") && /segmented/.test(await page.locator('[data-plugin="node"]').innerHTML().catch(() => ""))) {
       errors.push(`Node.js plugin card still exposes Auto mode: ${nodeCard}`);
     }
-    const nodeToggle = await page.locator('[data-plugin="node"] .plugin-toggle input[type="checkbox"]').count();
-    if (!nodeToggle) errors.push("Node.js plugin card missing on/off toggle");
-    // The port-reading row no longer has a card of its own: it is a secondary
-    // row inside the Node.js card, with its own toggle and state.
-    const standaloneBridgeCard = await page.locator('.plugin-grid [data-plugin="nodejs"]').count();
-    if (standaloneBridgeCard) errors.push("Port-reading row must not have a standalone card in the Technologies grid");
-    const bridgeRow = page.locator('[data-plugin="node"] [data-bridge]');
-    if (!(await bridgeRow.count())) {
-      errors.push("Node.js card is missing the ports-from-configs row");
+    const nodeCheckboxes = await page.locator('[data-plugin="node"] input[type="checkbox"]').count();
+    if (nodeCheckboxes !== 1) {
+      errors.push(`Node.js plugin card must have exactly one switch, got ${nodeCheckboxes}`);
     }
-    const bridgeRowText = await bridgeRow.textContent().catch(() => "");
-    for (const fragment of [
-      "Ports from project configs",
-      "Vite",
-      "port from vite.config",
-      "Next.js",
-      "port from next.config",
-      "Astro",
-      "port from astro.config",
-      "Read ports from these config files",
-    ]) {
-      if (!(bridgeRowText || "").includes(fragment)) {
-        errors.push(`Ports row missing "${fragment}": ${bridgeRowText}`);
-      }
+    const splitControls = await page
+      .locator('[data-plugin="node"] [data-bridge], [data-plugin="node"] [data-bridge-toggle], [data-plugin="node"] [data-bridge-list]')
+      .count();
+    if (splitControls) errors.push("Node.js card still exposes a separate ports/detection control");
+    const nodeCover = await page.locator('[data-plugin="node"] [data-node-cover]').textContent().catch(() => "");
+    if (!/Vite/.test(nodeCover || "")) errors.push(`Node.js coverage line missing: ${nodeCover}`);
+    const nodeSwitch = page.locator('[data-plugin="node"] .plugin-toggle input[type="checkbox"]');
+    if (!(await nodeSwitch.count())) {
+      errors.push("Node.js plugin card missing on/off toggle");
+    } else if (await nodeSwitch.isChecked()) {
+      // Fixture is a legacy mixed state (one key on, the other off): the card
+      // must read as off until the first toggle normalises both keys.
+      errors.push("Node.js card must read as off while langNode and configBridge disagree");
+    } else if (await nodeSwitch.isDisabled()) {
+      errors.push("Node.js switch should be enabled when Node.js is present");
     }
-    // The old internal wording must not leak into the card.
-    if (/\bbridge\b|\bmostek\b/i.test(bridgeRowText || "")) {
-      errors.push(`Ports row still uses bridge wording: ${bridgeRowText}`);
-    }
-    const listItems = await page.locator('[data-plugin="node"] [data-bridge-list] li').count();
-    if (listItems !== 3) {
-      errors.push(`Ports row should list three toolchains, got ${listItems}`);
-    }
-    const bridgeState = (await page
-      .locator('[data-plugin="node"] [data-bridge-state]')
-      .textContent()
-      .catch(() => "")) || "";
-    if (!/enabled|disabled|Node missing|unknown/i.test(bridgeState.trim())) {
-      errors.push(`Ports row state not recognizable: "${bridgeState}"`);
-    }
-    const bridgeToggle = page.locator('[data-plugin="node"] [data-bridge-toggle]');
-    if ((await bridgeToggle.count()) !== 1) {
-      errors.push("Ports row must have exactly one toggle");
-    } else if (await bridgeToggle.isChecked()) {
-      errors.push("Ports row toggle should start off with the fixture config");
-    }
+
     const ahkCard = await page.locator('[data-plugin="ahk"]').textContent().catch(() => "");
     if (!/AutoHotkey/i.test(ahkCard || "")) {
       errors.push(`AutoHotkey plugin card missing: ${ahkCard}`);
@@ -1435,6 +1424,11 @@ async function runSmoke(base) {
       const techToggle = page.locator(`[data-plugin="${techId}"] .plugin-toggle input[type="checkbox"]`);
       if (!(await techToggle.count())) {
         errors.push(`Technology plugin card missing on/off toggle (${techId})`);
+      } else if (techId === "node") {
+        // Mixed legacy fixture state: off until the single switch normalises it.
+        if (await techToggle.isChecked()) {
+          errors.push("Technology plugin card should start off in the fixture's mixed Node state (node)");
+        }
       } else if (!(await techToggle.isChecked())) {
         errors.push(`Technology plugin card should start enabled (${techId})`);
       }
@@ -1447,8 +1441,8 @@ async function runSmoke(base) {
       errors.push(`Technologies section title mismatch: ${pluginsTitle}`);
     }
     const gridCardCount = await page.locator(".plugin-grid [data-plugin]").count();
-    // The config bridge is folded into the Node.js card, so the wall has one
-    // card fewer than the plugin registry payload.
+    // The config-bridge entry is part of the Node.js plugin, not a card of its
+    // own, so the wall has one card fewer than the registry payload.
     const fixturePluginCount = (configState.plugins ?? []).filter((item) => item.id !== "config-bridge").length;
     if (gridCardCount !== fixturePluginCount) {
       errors.push(`Plugin grid card count ${gridCardCount} != plugins payload count ${fixturePluginCount}`);
@@ -1506,9 +1500,9 @@ async function runSmoke(base) {
         errors.push(`Header state (${cardId}) missing "${expected}": ${stateText}`);
       }
       const toggles = await page.locator(`[data-plugin="${cardId}"] input[type="checkbox"]`).count();
-      // The Node.js card carries the folded config-bridge toggle on top of its
+      // One plugin, one switch — every card has exactly one checkbox.
       // own on/off switch.
-      const expectedToggles = cardId === "node" ? 2 : 1;
+      const expectedToggles = 1;
       if (toggles !== expectedToggles) {
         errors.push(`Plugin card (${cardId}) should have ${expectedToggles} toggle(s), got ${toggles}`);
       }
@@ -1540,8 +1534,7 @@ async function runSmoke(base) {
       ),
     );
     if (!linkAttrsOk) errors.push("Official links must use target=_blank and rel containing noopener");
-    // The Node.js card keeps its single official link; the folded config-bridge
-    // row adds none.
+    // The Node.js card keeps its single official link; the plugin adds none.
     const nodeLinks = await page.locator('[data-plugin="node"] a[data-official-link]').count();
     if (nodeLinks !== 1) errors.push(`Node.js card should keep exactly one official-site link, got ${nodeLinks}`);
     for (const cardId of ["node", "ahk", "docker"]) {
@@ -1568,17 +1561,17 @@ async function runSmoke(base) {
     if (!ahkDetailVisible) errors.push("AHK details region not visible after expand");
     await page.locator('[data-plugin="node"] [data-details-toggle]').click();
     await page.waitForTimeout(300);
-    const bridgeExpanded = await page
+    const nodeExpanded = await page
       .locator('[data-plugin="node"] [data-details-toggle]')
       .getAttribute("aria-expanded");
-    if (bridgeExpanded !== "true") errors.push(`Bridge details did not expand: ${bridgeExpanded}`);
-    const bridgeDetailText = await page
+    if (nodeExpanded !== "true") errors.push(`Node details did not expand: ${nodeExpanded}`);
+    const nodeDetailText = await page
       .locator('[data-plugin="node"] .reveal-inner')
       .first()
       .textContent()
       .catch(() => "");
-    if (!/\/usr\/local\/bin\/node/.test(bridgeDetailText || "")) {
-      errors.push(`Bridge details missing node path: ${bridgeDetailText}`);
+    if (!/\/usr\/local\/bin\/node/.test(nodeDetailText || "")) {
+      errors.push(`Node details missing node path: ${nodeDetailText}`);
     }
     // The variable-length paths served by the fixture must never paint past a
     // card edge: every <code> path is clamped to one line with an ellipsis and
@@ -1613,28 +1606,50 @@ async function runSmoke(base) {
       return problems;
     });
     if (pathOverflow.length) errors.push(...pathOverflow);
-    // The bridge toggle keeps writing the existing `configBridge` key through
-    // the same config PUT every other toggle uses.
-    const bridgePut = page.waitForRequest(
+    // The Node.js plugin is one switch: it writes both existing config keys
+    // (langNode and configBridge) in the same config PUT, in both directions.
+    const nodeSwitchToggle = page.locator('[data-plugin="node"] .plugin-toggle input[type="checkbox"]');
+    const nodePut = page.waitForRequest(
       (req) => req.method() === "PUT" && new URL(req.url()).pathname === "/api/config",
       { timeout: 5_000 },
     ).catch(() => null);
-    await page.locator('[data-plugin="node"] [data-bridge-toggle]').click();
-    const bridgeRequest = await bridgePut;
-    if (!bridgeRequest) {
-      errors.push("Toggling the ports row did not save config");
+    await nodeSwitchToggle.click();
+    const nodeRequest = await nodePut;
+    if (!nodeRequest) {
+      errors.push("Toggling the Node.js switch did not save config");
     } else {
-      const bridgeBody = JSON.parse(bridgeRequest.postData() || "{}");
-      if (bridgeBody.configBridge !== "on") {
-        errors.push(`Ports toggle must send configBridge=on, got ${JSON.stringify(bridgeBody.configBridge)}`);
-      }
-      if (bridgeBody.langNode !== configState.langNode) {
-        errors.push("Ports toggle must not change the Node.js detection setting");
+      const nodeBody = JSON.parse(nodeRequest.postData() || "{}");
+      if (nodeBody.langNode !== true || nodeBody.configBridge !== "on") {
+        errors.push(
+          `Node switch on must send langNode=true and configBridge=on, got ${JSON.stringify({ langNode: nodeBody.langNode, configBridge: nodeBody.configBridge })}`,
+        );
       }
     }
-    if (configState.configBridge !== "on") {
-      errors.push(`Ports toggle did not persist configBridge: ${configState.configBridge}`);
+    if (configState.langNode !== true || configState.configBridge !== "on") {
+      errors.push(`Node switch did not persist both keys on: ${configState.langNode}/${configState.configBridge}`);
     }
+    await page.waitForTimeout(200);
+    if (!(await nodeSwitchToggle.isChecked())) errors.push("Node.js switch did not read back as on after saving");
+    const nodePutOff = page.waitForRequest(
+      (req) => req.method() === "PUT" && new URL(req.url()).pathname === "/api/config",
+      { timeout: 5_000 },
+    ).catch(() => null);
+    await nodeSwitchToggle.click();
+    const nodeOffRequest = await nodePutOff;
+    if (!nodeOffRequest) {
+      errors.push("Toggling the Node.js switch off did not save config");
+    } else {
+      const nodeOffBody = JSON.parse(nodeOffRequest.postData() || "{}");
+      if (nodeOffBody.langNode !== false || nodeOffBody.configBridge !== "off") {
+        errors.push(
+          `Node switch off must send langNode=false and configBridge=off, got ${JSON.stringify({ langNode: nodeOffBody.langNode, configBridge: nodeOffBody.configBridge })}`,
+        );
+      }
+    }
+    if (configState.langNode !== false || configState.configBridge !== "off") {
+      errors.push(`Node switch did not persist both keys off: ${configState.langNode}/${configState.configBridge}`);
+    }
+
 
     // Databases project headers should be distinct from child rows.
     await page.goto(`${base}/databases`, { waitUntil: "networkidle" });
@@ -1856,6 +1871,114 @@ async function runSmoke(base) {
     if (small.paneScroll > small.paneClient) {
       errors.push(`List pane scrolls sideways at 1366x768: ${small.paneScroll} > ${small.paneClient}`);
     }
+    // Plugin card geometry: the details layer is absolute, so a card keeps its
+    // height closed, open, and re-closed; the switch sits at the same offset in
+    // every card; no card scrolls sideways and no layer leaves the card or the
+    // viewport at any supported width.
+    const pluginGeometry = () =>
+      page.evaluate(() => {
+        const out = { cards: {}, switches: {}, cardOverflow: 0 };
+        const grid = document.querySelector(".plugin-grid");
+        if (!grid) return out;
+        for (const card of grid.querySelectorAll("[data-plugin]")) {
+          const id = card.dataset.plugin;
+          const box = card.getBoundingClientRect();
+          out.cards[id] = Math.round(box.height * 10) / 10;
+          const sw = card.querySelector(".plugin-toggle");
+          if (sw) {
+            out.switches[id] = Math.round((sw.getBoundingClientRect().top - box.top) * 10) / 10;
+          }
+          out.cardOverflow = Math.max(out.cardOverflow, card.scrollWidth - card.clientWidth);
+        }
+        out.docOverflow = document.scrollingElement.scrollWidth - document.scrollingElement.clientWidth;
+        return out;
+      });
+    const pluginLayerRect = (cardId) =>
+      page.evaluate((id) => {
+        const card = document.querySelector(`[data-plugin="${id}"]`);
+        const layer = card?.querySelector("[data-details-layer]");
+        if (!layer) return null;
+        const c = card.getBoundingClientRect();
+        const l = layer.getBoundingClientRect();
+        return {
+          expanded: layer.classList.contains("open"),
+          insideCard:
+            l.left >= c.left - 0.5 &&
+            l.right <= c.right + 0.5 &&
+            l.top >= c.top - 0.5 &&
+            l.bottom <= c.bottom + 0.5,
+          insideViewport:
+            l.left >= 0 &&
+            l.top >= 0 &&
+            l.right <= window.innerWidth + 0.5 &&
+            l.bottom <= window.innerHeight + 0.5,
+          scrollsY: (() => {
+            const scroller = layer.querySelector(".plugin-details-scroll");
+            return scroller ? scroller.scrollHeight > scroller.clientHeight : false;
+          })(),
+        };
+      }, cardId);
+    const pluginWidths = [
+      [1920, 1080],
+      [1440, 900],
+      [1366, 768],
+      [1280, 720],
+      [760, 900],
+    ];
+    for (const [width, height] of pluginWidths) {
+      await page.setViewportSize({ width, height });
+      await page.goto(`${base}/settings`, { waitUntil: "networkidle" });
+      await page.locator(".settings-nav-btn", { hasText: "Technologies" }).click();
+      await page.waitForSelector('[data-plugin="node"]', { timeout: 5_000 });
+      const closed = await pluginGeometry();
+      const heightList = Object.values(closed.cards);
+      if (!heightList.length) {
+        errors.push(`Plugin cards missing at ${width}x${height}`);
+        continue;
+      }
+      if (Math.max(...heightList) - Math.min(...heightList) > 0.5) {
+        errors.push(`Plugin cards differ in height at ${width}x${height}: ${JSON.stringify(closed.cards)}`);
+      }
+      const switchList = Object.values(closed.switches);
+      if (Math.max(...switchList) - Math.min(...switchList) > 0.5) {
+        errors.push(`Plugin switches sit at different offsets at ${width}x${height}: ${JSON.stringify(closed.switches)}`);
+      }
+      if (closed.cardOverflow > 0 || closed.docOverflow > 0) {
+        errors.push(`Plugin card grid scrolls sideways at ${width}x${height}: ${JSON.stringify({ card: closed.cardOverflow, doc: closed.docOverflow })}`);
+      }
+      const row = [];
+      for (const cardId of ["ahk", "node", "docker"]) {
+        const closedHeight = closed.cards[cardId];
+        await page.locator(`[data-plugin="${cardId}"] [data-details-toggle]`).click();
+        await page.waitForTimeout(240);
+        const layer = await pluginLayerRect(cardId);
+        const open = await pluginGeometry();
+        if (open.cards[cardId] !== closedHeight) {
+          errors.push(`Card ${cardId} grew when details opened at ${width}x${height}: ${closedHeight} -> ${open.cards[cardId]}`);
+        }
+        if (!layer || !layer.expanded) errors.push(`Details layer ${cardId} did not open at ${width}x${height}`);
+        else {
+          if (!layer.insideCard) errors.push(`Details layer ${cardId} escapes its card at ${width}x${height}`);
+          if (!layer.insideViewport) errors.push(`Details layer ${cardId} escapes the viewport at ${width}x${height}`);
+        }
+        await page.keyboard.press("Escape");
+        await page.waitForTimeout(240);
+        const reclosed = await pluginGeometry();
+        if (reclosed.cards[cardId] !== closedHeight) {
+          errors.push(`Card ${cardId} did not return to its closed height at ${width}x${height}: ${closedHeight} -> ${reclosed.cards[cardId]}`);
+        }
+        row.push(`${cardId} ${closedHeight}/${open.cards[cardId]}/${reclosed.cards[cardId]}`);
+      }
+      console.log(`plugin geometry ${width}x${height}: height closed/open/re-closed ${row.join(", ")} | switches at ${switchList[0]}px`);
+    }
+    // Phone width renders the start/stop page only, so there are no cards to
+    // measure there.
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.goto(`${base}/settings`, { waitUntil: "networkidle" });
+    await page.waitForTimeout(300);
+    const phoneCards = await page.locator(".plugin-grid [data-plugin]").count();
+    if (phoneCards !== 0) errors.push(`Phone width must render the start/stop page, found ${phoneCards} plugin cards`);
+    console.log(`plugin geometry 390x844: ${phoneCards} cards (mobile start/stop page by design)`);
     await page.setViewportSize({ width: 1280, height: 720 });
   } finally {
     await browser.close();

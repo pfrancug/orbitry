@@ -34,7 +34,7 @@ export function withOverrides(next: {
     roots: next.roots,
     scriptPatterns: next.scriptPatterns,
     portOverrides: next.portOverrides ?? dash.config?.portOverrides ?? [],
-    configBridge: next.configBridge ?? dash.config?.configBridge ?? "on",
+    configBridge: next.configBridge ?? dash.config?.configBridge ?? "off",
     autoCheckUpdates: next.autoCheckUpdates ?? dash.config?.autoCheckUpdates ?? true,
     logLimitMb: next.logLimitMb ?? dash.config?.logLimitMb ?? 10,
     autostartApps: next.autostartApps ?? dash.config?.autostartApps ?? [],
@@ -274,15 +274,6 @@ export async function savePortOverrides(portOverrides: PortOverride[]) {
   });
 }
 
-export async function setConfigBridge(mode: ConfigBridgeMode) {
-  if (!dash.config) return;
-  await persist({
-    roots: dash.config.roots,
-    scriptPatterns: dash.config.scriptPatterns,
-    configBridge: mode,
-  });
-}
-
 export async function setModelsIncludeDocs(enabled: boolean) {
   if (!dash.config) return;
   await persist({
@@ -309,6 +300,19 @@ export async function setTechPlugin(key: TechPluginKey, enabled: boolean) {
     roots: dash.config.roots,
     scriptPatterns: dash.config.scriptPatterns,
     [key]: enabled,
+  });
+}
+
+/** The Node.js plugin is one plugin behind one switch: both config keys move
+ *  together in a single PUT. `langNode` keeps detection on/off; `configBridge`
+ *  keeps the config-file port reading in the same state. */
+export async function setNodePlugin(enabled: boolean) {
+  if (!dash.config) return;
+  await persist({
+    roots: dash.config.roots,
+    scriptPatterns: dash.config.scriptPatterns,
+    langNode: enabled,
+    configBridge: enabled ? "on" : "off",
   });
 }
 

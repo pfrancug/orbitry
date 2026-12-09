@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { addPattern, addRoot, browseFolder, clearLanPassword, dash, removePattern, removeRoot, setAhkPlugin, setAutoCheckUpdates, setConfigBridge, setLanAccess, setLanPassword, setLogLimitMb, addIgnoredProject, removeIgnoredProject, setDesktopNotifications, setModelsIncludeDocs, setOpenInTarget, setScanGitOnly, setStartWithSystem, setTechPlugin } from "$lib/dashboard.svelte";
+  import { addPattern, addRoot, browseFolder, clearLanPassword, dash, removePattern, removeRoot, setAhkPlugin, setAutoCheckUpdates, setLanAccess, setLanPassword, setLogLimitMb, addIgnoredProject, removeIgnoredProject, setDesktopNotifications, setModelsIncludeDocs, setNodePlugin, setOpenInTarget, setScanGitOnly, setStartWithSystem, setTechPlugin } from "$lib/dashboard.svelte";
   import { logout } from "$lib/api";
   import { desktopOs, formatCheckedAt, pathsEqual, resolveOpenIn, shortPath } from "$lib/format";
   import { i18n, setLocale, t, type Locale } from "$lib/i18n.svelte";
@@ -20,7 +20,6 @@
     (dash.config?.plugins ?? []).find((entry) => entry.id === "config-bridge")?.bridge
       ?? dash.config?.bridgeStatus,
   );
-  const bridgeEnabled = $derived(dash.config ? dash.config.configBridge !== "off" : false);
   const ahkPluginStatus = $derived(
     (dash.config?.plugins ?? []).find((entry) => entry.id === "ahk")?.ahk
       ?? dash.config?.ahkStatus,
@@ -55,7 +54,10 @@
     if (!config) return false;
     switch (def.id) {
       case "ahk": return config.ahkPlugin !== false;
-      case "node": return config.langNode !== false;
+      // One plugin, one switch: the card reads as on only when both keys are on.
+      // A legacy mixed state (one key on, the other off) shows off; the first
+      // toggle writes both keys and normalises it.
+      case "node": return config.langNode !== false && config.configBridge !== "off";
       case "rust": return config.langRust !== false;
       case "python": return config.langPython !== false;
       case "docker": return config.langDocker !== false;
@@ -68,7 +70,7 @@
   function togglePlugin(def: PluginDef, enabledOn: boolean) {
     switch (def.id) {
       case "ahk": void setAhkPlugin(enabledOn); break;
-      case "node": void setTechPlugin("langNode", enabledOn); break;
+      case "node": void setNodePlugin(enabledOn); break;
       case "rust": void setTechPlugin("langRust", enabledOn); break;
       case "python": void setTechPlugin("langPython", enabledOn); break;
       case "docker": void setTechPlugin("langDocker", enabledOn); break;
@@ -76,16 +78,6 @@
       case "go": void setTechPlugin("langGo", enabledOn); break;
       default: break;
     }
-  }
-
-  function pluginToggleDisabled(def: PluginDef): boolean {
-    return def.id === "ahk" && ahkPluginStatus?.windows === false;
-  }
-
-  function pluginToggleTitle(def: PluginDef): string | undefined {
-    return def.id === "ahk" && ahkPluginStatus?.windows === false
-      ? (ahkPluginStatus.reason ?? undefined)
-      : undefined;
   }
 
   let category = $state<SettingsCategory>("general");
@@ -526,21 +518,10 @@
               enableKey={def.enableKey}
               officialUrl={def.officialUrl}
               entry={pluginEntry(def.id)}
-              bridge={def.id === "node"
-                ? {
-                    enabled: bridgeEnabled,
-                    status: nodePluginStatus ?? null,
-                    saving: dash.saving,
-                    onToggle: (enabledOn: boolean) => {
-                      void setConfigBridge(enabledOn ? "on" : "off");
-                    },
-                  }
-                : null}
+              bridge={def.id === "node" ? { status: nodePluginStatus ?? null } : null}
               ahkStatus={ahkPluginStatus}
               enabled={pluginEnabled(def)}
               saving={dash.saving}
-              toggleDisabled={pluginToggleDisabled(def)}
-              toggleTitle={pluginToggleTitle(def)}
               onToggle={(enabledOn) => togglePlugin(def, enabledOn)}
             />
           {/each}

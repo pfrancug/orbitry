@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.18.4] - 2026-12-09
+
+### Changed
+
+- Plugin switches cannot be changed while a scan is running: the panel says why, and the change is refused instead of being queued.
+
+### Fixed
+
+- Plugin details open in a proper window: one readable dialog with runtime, version, paths, interpreters, port sources and any error, closed with Escape, the close button or a click outside, with focus returning to the button. The card never changes size.
+
 ## [0.18.3] - 2026-12-09
 
 ### Changed

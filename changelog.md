@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.18.5] - 2026-12-10
+
+### Fixed
+
+- In monorepos, scripts from the root `package.json` stay on the root app. Workspace packages keep only their own scripts; root workspace/`-w`/`--filter` commands are no longer moved onto those packages.
+
 ## [0.18.4] - 2026-12-09
 
 ### Changed

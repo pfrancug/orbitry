@@ -12,6 +12,9 @@ use crate::config::{
 pub enum ScriptSource {
     #[default]
     Package,
+    /// Legacy: older scans moved root `-w` / `--filter` scripts onto workspace
+    /// parts with this source. Kept so old `scan-cache.json` / `runs.json`
+    /// still deserialize; new scans no longer produce it.
     Workspace,
     /// Top-level `.ahk` script from the AutoHotkey plugin. Present from 0.14.0.
     Ahk,
@@ -306,6 +309,9 @@ pub fn has_any_dep(dep_names: &BTreeSet<String>, candidates: &[&str]) -> bool {
 
 /// If `command` targets a workspace package (`-w`, `--workspace`, `--filter`,
 /// or `yarn workspace`), return that package name or relative path.
+/// Kept for callers that inspect commands; root scripts are no longer moved
+/// onto workspace parts based on this.
+#[allow(dead_code)]
 pub fn workspace_target(command: &str) -> Option<String> {
     let tokens = split_command(command);
     if tokens.is_empty() {
@@ -340,12 +346,14 @@ pub fn workspace_target(command: &str) -> Option<String> {
     None
 }
 
+#[allow(dead_code)]
 fn clean_workspace_name(value: &str) -> String {
     let trimmed = value.trim().trim_matches('"').trim_matches('\'');
     let trimmed = trimmed.strip_prefix("./").unwrap_or(trimmed);
     trimmed.replace('\\', "/").trim_matches('/').to_string()
 }
 
+#[allow(dead_code)]
 fn split_command(command: &str) -> Vec<String> {
     let mut tokens = Vec::new();
     let mut current = String::new();

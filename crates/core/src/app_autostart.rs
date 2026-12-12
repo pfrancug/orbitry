@@ -10,10 +10,10 @@ use serde::{Deserialize, Serialize};
 use crate::config::{paths_equal, AutostartApp, Config, ScriptKind};
 use crate::group::{ProjectPart, RepoGroup};
 use crate::ports::{
-    apply_port_overrides, detect_expected_ports, merge_ports, Listener, ListeningSnapshot, PortInfo,
+    apply_port_overrides, detect_expected_ports, Listener, ListeningSnapshot, PortInfo,
 };
 use crate::process::{Run, RunStatus};
-use crate::scripts::DetectedScript;
+use crate::scripts::{DetectedScript, ScriptSource};
 use crate::util::now_ms;
 use crate::warnings::{Warning, WarningSeverity};
 use crate::{ProcessManager, StartError};
@@ -46,10 +46,29 @@ pub struct AppAutostartEvent {
     pub outcome: AppAutostartOutcome,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
+    /// Stable code for a known skip/block reason. The raw `reason` text stays
+    /// for older clients; the dashboard maps this code to localized text and
+    /// falls back to `reason` for unknown codes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason_code: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub port: Option<u16>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub process: Option<String>,
+}
+
+/// Known backward-compatible reason codes for `AppAutostartEvent::reason_code`.
+/// The strings are API values: keep them stable.
+mod reason_codes {
+    pub const NOT_IN_SCAN: &str = "notInScan";
+    pub const ALREADY_RUNNING: &str = "alreadyRunning";
+    pub const NO_RUNNABLE_SCRIPTS: &str = "noRunnableScripts";
+    pub const SCRIPT_NOT_RUN_KIND: &str = "scriptNotRunKind";
+    /// The name exists but the script is blocked by its plugin (for example a
+    /// Python script with no interpreter).
+    pub const SCRIPT_BLOCKED: &str = "scriptBlocked";
+    pub const SCRIPT_NOT_FOUND: &str = "scriptNotFound";
+    pub const PORT_IN_USE: &str = "portInUse";
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -119,11 +138,18 @@ enum ScriptResolution<'a> {
     Resolved(&'a DetectedScript),
     NoScripts,
     NotFound,
-    NotRunKind,
+    /// The name exists but is not autostart-eligible: a build/generic `Other`
+    /// script, or a script blocked by its plugin. The payload is that script
+    /// when it could be found by name.
+    NotRunKind(Option<&'a DetectedScript>),
     NoRunKindDefault,
 }
 
-fn resolve_script<'a>(part: &'a ProjectPart, script_name: &str) -> ScriptResolution<'a> {
+fn resolve_script<'a>(
+    part: &'a ProjectPart,
+    script_name: &str,
+    source: Option<ScriptSource>,
+) -> ScriptResolution<'a> {
     if part.scripts.is_empty() {
         return ScriptResolution::NoScripts;
     }
@@ -134,6 +160,26 @@ fn resolve_script<'a>(part: &'a ProjectPart, script_name: &str) -> ScriptResolut
             None => ScriptResolution::NoRunKindDefault,
         };
     }
+    // A stored source is authoritative: a same-name script from another
+    // plugin is a different script, so a source-aware entry never falls back
+    // to name-only resolution. Only source-less entries (older configs) do.
+    // Those legacy entries resolve to the first autostart-eligible same-name
+    // script in part order, i.e. the order `compose_scripts` builds: Node,
+    // then AutoHotkey, then Python. Fresh resolved entries always store the
+    // source, so that ordering only matters for pre-existing configs.
+    if let Some(source) = source {
+        return match part
+            .scripts
+            .iter()
+            .find(|script| script.name == wanted && script.source == source)
+        {
+            Some(script) if script.is_autostart_eligible() => {
+                ScriptResolution::Resolved(script)
+            }
+            Some(script) => ScriptResolution::NotRunKind(Some(script)),
+            None => ScriptResolution::NotFound,
+        };
+    }
     if let Some(script) = part
         .scripts
         .iter()
@@ -141,10 +187,9 @@ fn resolve_script<'a>(part: &'a ProjectPart, script_name: &str) -> ScriptResolut
     {
         return ScriptResolution::Resolved(script);
     }
-    if part.scripts.iter().any(|script| script.name == wanted) {
-        ScriptResolution::NotRunKind
-    } else {
-        ScriptResolution::NotFound
+    match part.scripts.iter().find(|script| script.name == wanted) {
+        Some(script) => ScriptResolution::NotRunKind(Some(script)),
+        None => ScriptResolution::NotFound,
     }
 }
 
@@ -156,7 +201,7 @@ pub fn resolve_autostart_script<'a>(
     part: &'a ProjectPart,
     script_name: &str,
 ) -> Option<&'a DetectedScript> {
-    match resolve_script(part, script_name) {
+    match resolve_script(part, script_name, None) {
         ScriptResolution::Resolved(script) => Some(script),
         _ => None,
     }
@@ -199,9 +244,9 @@ pub fn resolve_autostart_entries(
             else {
                 return AutostartEntryResolution::MissingPart;
             };
-            match resolve_script(part, &entry.script) {
+            match resolve_script(part, &entry.script, entry.source) {
                 ScriptResolution::Resolved(script) => AutostartEntryResolution::Resolved(
-                    AutostartApp::new(part.id.clone(), script.name.clone()),
+                    AutostartApp::resolved(part.id.clone(), script.name.clone(), script.source),
                 ),
                 ScriptResolution::NoScripts => AutostartEntryResolution::NoRunnableScripts {
                     part_name: part.name.clone(),
@@ -210,7 +255,7 @@ pub fn resolve_autostart_entries(
                     script: entry.script.trim().to_string(),
                     part_name: part.name.clone(),
                 },
-                ScriptResolution::NotRunKind => AutostartEntryResolution::ScriptNotRunKind {
+                ScriptResolution::NotRunKind(_) => AutostartEntryResolution::ScriptNotRunKind {
                     script: entry.script.trim().to_string(),
                     part_name: part.name.clone(),
                 },
@@ -318,6 +363,7 @@ pub async fn run_app_autostart(
                 script: None,
                 outcome: AppAutostartOutcome::Skipped,
                 reason: Some(reason),
+                reason_code: Some(reason_codes::NOT_IN_SCAN.into()),
                 port: None,
                 process: None,
             });
@@ -340,34 +386,52 @@ pub async fn run_app_autostart(
                 script: None,
                 outcome: AppAutostartOutcome::Skipped,
                 reason: Some(reason),
+                reason_code: Some(reason_codes::ALREADY_RUNNING.into()),
                 port: None,
                 process: None,
             });
             continue;
         }
 
-        let script = match resolve_script(part, &entry.script) {
+        let script = match resolve_script(part, &entry.script, entry.source) {
             ScriptResolution::Resolved(script) => script,
             resolution => {
-                let reason = match resolution {
-                    ScriptResolution::NoScripts | ScriptResolution::NoRunKindDefault => {
-                        "no runnable scripts".to_string()
+                let (reason, reason_code) = match resolution {
+                    ScriptResolution::NoScripts | ScriptResolution::NoRunKindDefault => (
+                        "no runnable scripts".to_string(),
+                        reason_codes::NO_RUNNABLE_SCRIPTS,
+                    ),
+                    ScriptResolution::NotRunKind(script) => {
+                        let blocked = script
+                            .and_then(|script| script.blocked_reason.as_deref())
+                            .is_some_and(|reason| !reason.trim().is_empty());
+                        if blocked {
+                            (
+                                format!("script '{}' is blocked", entry.script.trim()),
+                                reason_codes::SCRIPT_BLOCKED,
+                            )
+                        } else {
+                            (
+                                format!("script '{}' is not a run script", entry.script.trim()),
+                                reason_codes::SCRIPT_NOT_RUN_KIND,
+                            )
+                        }
                     }
-                    ScriptResolution::NotRunKind => {
-                        format!("script '{}' is not a run script", entry.script.trim())
-                    }
-                    ScriptResolution::NotFound => {
-                        format!("script '{}' was not found", entry.script.trim())
-                    }
+                    ScriptResolution::NotFound => (
+                        format!("script '{}' was not found", entry.script.trim()),
+                        reason_codes::SCRIPT_NOT_FOUND,
+                    ),
                     ScriptResolution::Resolved(_) => unreachable!("resolved handled above"),
                 };
                 eprintln!("orbitry: autostart: skipped {name} ({reason})");
                 report.push(AppAutostartEvent {
                     part_id: part.id.clone(),
                     part_name: name,
-                    script: None,
+                    script: (!entry.script.trim().is_empty())
+                        .then(|| entry.script.trim().to_string()),
                     outcome: AppAutostartOutcome::Skipped,
                     reason: Some(reason),
+                    reason_code: Some(reason_code.into()),
                     port: None,
                     process: None,
                 });
@@ -375,7 +439,7 @@ pub async fn run_app_autostart(
             }
         };
 
-        let expected = expected_ports(part, &script.name, &config.port_overrides);
+        let expected = expected_ports(part, script, &config.port_overrides);
         let snapshot = tokio::task::spawn_blocking(ListeningSnapshot::collect)
             .await
             .unwrap_or_else(|_| ListeningSnapshot::default());
@@ -410,6 +474,7 @@ pub async fn run_app_autostart(
                     script: Some(script.name.clone()),
                     outcome: AppAutostartOutcome::Blocked,
                     reason: Some(reason),
+                    reason_code: Some(reason_codes::PORT_IN_USE.into()),
                     port: Some(listener.port),
                     process: Some(occupant),
                 });
@@ -429,6 +494,7 @@ pub async fn run_app_autostart(
                 script.name.clone(),
                 script.cwd.clone(),
                 script.source,
+                &part.scripts,
                 Some(script.command.clone()),
             )
             .await
@@ -448,6 +514,7 @@ pub async fn run_app_autostart(
                     script: Some(script.name.clone()),
                     outcome: AppAutostartOutcome::Started,
                     reason: None,
+                    reason_code: None,
                     port: None,
                     process: None,
                 });
@@ -461,6 +528,7 @@ pub async fn run_app_autostart(
                     script: Some(script.name.clone()),
                     outcome: AppAutostartOutcome::Skipped,
                     reason: Some(reason),
+                    reason_code: Some(reason_codes::ALREADY_RUNNING.into()),
                     port: None,
                     process: None,
                 });
@@ -473,6 +541,7 @@ pub async fn run_app_autostart(
                     script: Some(script.name.clone()),
                     outcome: AppAutostartOutcome::Failed,
                     reason: Some(err),
+                    reason_code: None,
                     port: None,
                     process: None,
                 });
@@ -490,14 +559,24 @@ async fn already_running(manager: &ProcessManager, part_id: &str) -> bool {
     })
 }
 
-fn expected_ports(part: &ProjectPart, script: &str, overrides: &[crate::PortOverride]) -> Vec<PortInfo> {
+/// Expected ports of the exact resolved script: its name plus its plugin
+/// source, so a same-name script from another plugin never contributes its
+/// flags or framework default. The app-level port union is deliberately not
+/// merged: in a mixed Node+Python app the Node `dev` port would otherwise
+/// block the Python `dev`, and the script-specific detection already covers
+/// config, env and command flags.
+fn expected_ports(
+    part: &ProjectPart,
+    script: &DetectedScript,
+    overrides: &[crate::PortOverride],
+) -> Vec<PortInfo> {
     let mut ports = detect_expected_ports(
         Path::new(&part.path),
         &part.scripts,
-        Some(script),
+        Some(&script.name),
         part.framework.as_deref(),
+        Some(script.source),
     );
-    merge_ports(&mut ports, part.ports.clone());
     apply_port_overrides(&mut ports, &part.id, overrides);
     ports
 }
@@ -518,4 +597,207 @@ fn find_part<'a>(parts: &'a [PartRef<'a>], id: &str) -> Option<&'a PartRef<'a>> 
     parts
         .iter()
         .find(|item| paths_equal(&item.part.id, id) || paths_equal(&item.part.path, id))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::artifacts::BuildInfo;
+    use crate::group::PartRole;
+    use crate::scan::ProjectKind;
+
+    fn dev(name: &str, source: ScriptSource) -> DetectedScript {
+        DetectedScript {
+            name: name.into(),
+            command: match source {
+                ScriptSource::Python => "python -m pkg.cli".into(),
+                _ => "vite".into(),
+            },
+            kind: crate::config::ScriptKind::Dev,
+            scope: crate::config::ScriptScope::Shared,
+            cwd: None,
+            source,
+            source_name: None,
+            label: None,
+            ahk_version: None,
+            blocked_reason: None,
+            autostart_eligible: false,
+        }
+    }
+
+    fn part(scripts: Vec<DetectedScript>) -> ProjectPart {
+        ProjectPart {
+            id: "/tmp/app".into(),
+            path: "/tmp/app".into(),
+            name: "app".into(),
+            version: None,
+            kind: ProjectKind::Mixed,
+            framework: None,
+            scripts,
+            git: None,
+            build: BuildInfo::missing(),
+            node_modules: false,
+            parent: None,
+            role: PartRole::Root,
+            relative_path: ".".into(),
+            ports: Vec::new(),
+            package_manager: None,
+            databases: Vec::new(),
+            ai_dependencies: Vec::new(),
+        }
+    }
+
+    fn resolved_source(
+        part: &ProjectPart,
+        script: &str,
+        source: Option<ScriptSource>,
+    ) -> Option<ScriptSource> {
+        match resolve_script(part, script, source) {
+            ScriptResolution::Resolved(script) => Some(script.source),
+            _ => None,
+        }
+    }
+
+    #[test]
+    fn autostart_resolution_is_exact_when_the_source_is_known() {
+        let app = part(vec![
+            dev("dev", ScriptSource::Package),
+            dev("dev", ScriptSource::Python),
+        ]);
+        assert_eq!(
+            resolved_source(&app, "dev", Some(ScriptSource::Python)),
+            Some(ScriptSource::Python)
+        );
+        assert_eq!(
+            resolved_source(&app, "dev", Some(ScriptSource::Package)),
+            Some(ScriptSource::Package)
+        );
+        // A stored source that no longer matches must not resolve to the
+        // same-name script of another plugin.
+        assert_eq!(resolved_source(&app, "dev", Some(ScriptSource::Ahk)), None);
+        assert!(matches!(
+            resolve_script(&app, "dev", Some(ScriptSource::Ahk)),
+            ScriptResolution::NotFound
+        ));
+        // Legacy source-less entries keep resolving by name.
+        assert_eq!(resolved_source(&app, "dev", None), Some(ScriptSource::Package));
+    }
+
+    #[test]
+    fn autostart_expected_ports_use_the_resolved_script_source() {
+        let dir = std::env::temp_dir().join(format!(
+            "orbitry-autostart-ports-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("package.json"),
+            r#"{"name":"mixed","scripts":{"dev":"vite --port 4400"},"dependencies":{"vite":"1"}}"#,
+        )
+        .unwrap();
+        std::fs::write(dir.join("pyproject.toml"), "[project]\nname = \"mixed\"\n").unwrap();
+
+        let mut node = dev("dev", ScriptSource::Package);
+        node.command = "vite --port 4400".into();
+        let python = dev("dev", ScriptSource::Python);
+        let mut app = part(vec![node, python]);
+        app.id = crate::config::display_path(&dir);
+        app.path = app.id.clone();
+        // The app-level union carries the Node port; it must never leak into
+        // the Python autostart check (a mixed Node+Python app).
+        app.ports = vec![
+            PortInfo::new(4400, crate::ports::PortSource::Config).expect("plausible port"),
+        ];
+
+        let node = app
+            .scripts
+            .iter()
+            .find(|script| script.source == ScriptSource::Package)
+            .expect("node dev");
+        assert_eq!(
+            expected_ports(&app, node, &[])
+                .iter()
+                .map(|port| port.port)
+                .collect::<Vec<_>>(),
+            vec![4400],
+            "the Node dev keeps its own --port"
+        );
+
+        let python = app
+            .scripts
+            .iter()
+            .find(|script| script.source == ScriptSource::Python)
+            .expect("python dev");
+        assert_eq!(
+            expected_ports(&app, python, &[])
+                .iter()
+                .map(|port| port.port)
+                .collect::<Vec<_>>(),
+            vec![8000],
+            "the Python dev is checked with the Python default, not the Node port"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn resolved_autostart_entries_store_every_source() {
+        for source in [
+            ScriptSource::Package,
+            ScriptSource::Workspace,
+            ScriptSource::Ahk,
+            ScriptSource::Python,
+        ] {
+            let entry = AutostartApp::resolved("/tmp/app", "dev", source);
+            assert_eq!(
+                entry.source,
+                Some(source),
+                "a resolved entry is source-authoritative for {source:?}"
+            );
+        }
+        let value = serde_json::to_value(AutostartApp::resolved(
+            "/tmp/app",
+            "dev",
+            ScriptSource::Package,
+        ))
+        .expect("entry serializes");
+        assert_eq!(
+            value["source"], "package",
+            "the package source is written, not omitted"
+        );
+
+        // Legacy entries without a source still load and stay source-less.
+        let legacy: AutostartApp =
+            serde_json::from_str(r#"{"partId":"/tmp/app","script":"dev"}"#).expect("legacy entry");
+        assert_eq!(legacy.source, None);
+    }
+
+    #[test]
+    fn known_autostart_reasons_carry_a_stable_code() {
+        let event = AppAutostartEvent {
+            part_id: "/tmp/app".into(),
+            part_name: "app".into(),
+            script: Some("dev".into()),
+            outcome: AppAutostartOutcome::Skipped,
+            reason: Some("script 'dev' is not a run script".into()),
+            reason_code: Some(reason_codes::SCRIPT_NOT_RUN_KIND.into()),
+            port: None,
+            process: None,
+        };
+        let value = serde_json::to_value(&event).expect("event serializes");
+        assert_eq!(value["reasonCode"], "scriptNotRunKind");
+        assert_eq!(
+            value["reason"], "script 'dev' is not a run script",
+            "the raw text stays for older clients"
+        );
+
+        let mut unknown = event;
+        unknown.reason_code = None;
+        let value = serde_json::to_value(&unknown).expect("event serializes");
+        assert!(
+            value.get("reasonCode").is_none(),
+            "an unknown reason omits the code and keeps the text"
+        );
+    }
 }

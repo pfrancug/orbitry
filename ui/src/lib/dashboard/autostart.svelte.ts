@@ -4,7 +4,7 @@ import { pathsEqual } from "../format/paths";
 import { t } from "../i18n.svelte";
 import { cloneConfig, patchConfig, withOverrides } from "./config.svelte";
 import { dash } from "./state.svelte";
-import type { AppAutostartReport, AutostartAppEntry } from "../types";
+import type { AppAutostartReport, AutostartAppEntry, ScriptSource } from "../types";
 
 export async function setStartWithSystem(enabled: boolean) {
   if (!dash.config) return;
@@ -52,7 +52,9 @@ function normalizeAutostartEntry(entry: AutostartAppEntry | string): AutostartAp
   }
   const partId = (entry.partId ?? "").trim();
   if (!partId) return null;
-  return { partId, script: (entry.script ?? "").trim() };
+  const normalized: AutostartAppEntry = { partId, script: (entry.script ?? "").trim() };
+  if (entry.source) normalized.source = entry.source;
+  return normalized;
 }
 
 export function appAutostartEntries(): AutostartAppEntry[] {
@@ -63,7 +65,12 @@ export function appAutostartEntries(): AutostartAppEntry[] {
     if (!entry) continue;
     const existing = out.find((row) => pathsEqual(row.partId, entry.partId));
     if (existing) {
-      if (entry.script) existing.script = entry.script;
+      if (entry.script) {
+        existing.script = entry.script;
+        // A later duplicate without a source is a legacy row: keep the source
+        // already resolved for this app instead of clearing it.
+        if (entry.source) existing.source = entry.source;
+      }
       continue;
     }
     out.push(entry);
@@ -80,6 +87,11 @@ export function appAutostartScript(partId: string): string | null {
   return entry?.script || null;
 }
 
+export function appAutostartSource(partId: string): ScriptSource | null {
+  const entry = appAutostartEntries().find((item) => pathsEqual(item.partId, partId));
+  return entry?.source ?? null;
+}
+
 export function appAutostartTitle(): string {
   return systemAutostartEnabled() ? t("autostart.appFull") : t("autostart.disabled");
 }
@@ -89,7 +101,12 @@ export function partCanAutostart(partId: string): boolean {
   return runnableScripts(part).length > 0;
 }
 
-export async function setAppAutostart(partId: string, enabled: boolean, scriptName?: string) {
+export async function setAppAutostart(
+  partId: string,
+  enabled: boolean,
+  scriptName?: string,
+  source?: ScriptSource | null,
+) {
   if (!dash.config) return;
   dash.error = null;
   const previous = cloneConfig();
@@ -104,17 +121,32 @@ export async function setAppAutostart(partId: string, enabled: boolean, scriptNa
       dash.error = t("autostart.noScripts");
       return;
     }
+    const savedName = appAutostartScript(partId);
+    const savedSource = appAutostartSource(partId);
+    // A known source never falls back to a same-name script from another
+    // plugin; only legacy source-less names stay name-only.
+    const exact = (name: string, wanted: ScriptSource | null | undefined) =>
+      candidates.find(
+        (script) => script.name === name && (wanted == null || script.source === wanted),
+      );
     const preferred =
-      (scriptName && candidates.find((script) => script.name === scriptName)?.name) ||
-      appAutostartScript(partId) ||
-      defaultAutostartScript(part)?.name ||
-      candidates[0]?.name;
+      (scriptName ? exact(scriptName, source) : undefined) ??
+      (savedName ? exact(savedName, savedSource) : undefined) ??
+      defaultAutostartScript(part) ??
+      candidates[0];
     if (!preferred) {
       dash.error = t("autostart.noScripts");
       return;
     }
     const rest = current.filter((entry) => !pathsEqual(entry.partId, partId));
-    next = [...rest, { partId, script: preferred }];
+    next = [
+      ...rest,
+      {
+        partId,
+        script: preferred.name,
+        ...(preferred.source && preferred.source !== "package" ? { source: preferred.source } : {}),
+      },
+    ];
   }
   patchConfig({ autostartApps: next });
   try {

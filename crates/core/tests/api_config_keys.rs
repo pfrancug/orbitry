@@ -60,6 +60,7 @@ fn fully_populated_config() -> Config {
         autostart_apps: vec![AutostartApp {
             part_id: "example-part".to_string(),
             script: "dev".to_string(),
+            source: None,
         }],
         desktop_notifications: true,
         ignored_projects: vec!["ignored-example".to_string()],

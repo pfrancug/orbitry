@@ -1,8 +1,16 @@
+import type { ScriptSource } from "./types";
+
 export type RecentScript = {
   partId: string;
   partName: string;
   groupName: string;
   script: string;
+  /**
+   * Plugin source for names shared by different plugins. Absent means legacy
+   * unknown (a row written before plugin sources existed), not `package`:
+   * such a row is matched by part+script alone.
+   */
+  source?: ScriptSource;
   at: number;
 };
 
@@ -37,29 +45,53 @@ export function loadRecent(): RecentScript[] {
 }
 
 /**
+ * Source identity rule shared by recent rows and runs. Two known sources must
+ * be equal (a Node `dev` is never a Python `dev`); when either side is absent
+ * the source is unknown — a legacy record written before plugin sources
+ * existed — and matching falls back to part+script alone. Two known sources
+ * never cross-match.
+ */
+export function sourcesMatch(a?: ScriptSource | null, b?: ScriptSource | null): boolean {
+  return a == null || b == null || a === b;
+}
+
+/**
  * Display derivation: entries with a live run are hidden here — a running
  * script belongs only to Running processes. The launch stamp stays in
  * storage, so the entry reappears (at that stamp) once the run stops.
- * Identity is part+script, the same key the running list and
+ * Identity is part+script+source, the same key the running list and
  * `runningFor` use; several scripts per part and repeated runs of one
- * script each collapse to that single key.
+ * script each collapse to that single key, and a Node `dev` never hides a
+ * Python `dev`. A legacy row without a source matches the run for that
+ * part+script whatever its source.
  */
 export function excludeRunningRecent(
   items: RecentScript[],
-  runs: ReadonlyArray<{ status: string; partId: string; script: string }>,
+  runs: ReadonlyArray<{ status: string; partId: string; script: string; source?: ScriptSource }>,
 ): RecentScript[] {
-  const runningKeys = new Set(
-    runs.filter((run) => run.status === "running").map((run) => `${run.partId}::${run.script}`),
+  const running = runs.filter((run) => run.status === "running");
+  if (running.length === 0) return items;
+  return items.filter(
+    (item) =>
+      !running.some(
+        (run) =>
+          run.partId === item.partId &&
+          run.script === item.script &&
+          sourcesMatch(run.source, item.source),
+      ),
   );
-  if (runningKeys.size === 0) return items;
-  return items.filter((item) => !runningKeys.has(`${item.partId}::${item.script}`));
 }
 
 export function rememberRecent(entry: Omit<RecentScript, "at">, at: number = Date.now()): RecentScript[] {
   const stamp = Number.isFinite(at) && at > 0 ? at : Date.now();
   const next = [
     { ...entry, at: stamp },
-    ...loadRecent().filter((item) => item.partId !== entry.partId || item.script !== entry.script),
+    ...loadRecent().filter(
+      (item) =>
+        item.partId !== entry.partId ||
+        item.script !== entry.script ||
+        !sourcesMatch(item.source, entry.source),
+    ),
   ]
     .sort((a, b) => b.at - a.at)
     .slice(0, MAX_RECENT);
@@ -71,8 +103,16 @@ export function rememberRecent(entry: Omit<RecentScript, "at">, at: number = Dat
   return next;
 }
 
-export function removeRecent(partId: string, script: string): RecentScript[] {
-  const next = loadRecent().filter((item) => item.partId !== partId || item.script !== script);
+/** Remove one recent row. A given source removes that plugin's row plus a
+ * legacy source-less row for the same part+script; an absent caller source
+ * (legacy) removes every row for part+script. */
+export function removeRecent(partId: string, script: string, source?: ScriptSource | null): RecentScript[] {
+  const next = loadRecent().filter(
+    (item) =>
+      item.partId !== partId ||
+      item.script !== script ||
+      !sourcesMatch(item.source, source),
+  );
   try {
     localStorage.setItem(RECENT_KEY, JSON.stringify(next));
   } catch {

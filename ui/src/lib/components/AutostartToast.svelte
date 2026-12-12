@@ -31,6 +31,18 @@
     return (events ?? []).map((event) => event.partName).join(", ");
   }
 
+  function reasonText(event: AppAutostartEvent): string | null {
+    if (!event.reasonCode) return null;
+    const key = `autostart.reason.${event.reasonCode}`;
+    const text = t(key, {
+      script: event.script ?? "",
+      port: event.port ?? "",
+      process: event.process ?? "",
+    });
+    // `t` returns the key itself for an unknown code: use the raw reason.
+    return text === key ? null : text;
+  }
+
   function blockedLine(event: AppAutostartEvent): string {
     if (event.port != null && event.process) {
       return t("toast.autostart.blockedPort", {
@@ -39,8 +51,9 @@
         process: event.process,
       });
     }
-    if (event.reason) {
-      return t("toast.autostart.blockedReason", { name: event.partName, reason: event.reason });
+    const reason = reasonText(event) ?? event.reason;
+    if (reason) {
+      return t("toast.autostart.blockedReason", { name: event.partName, reason });
     }
     return t("toast.autostart.blocked", { name: event.partName });
   }
@@ -65,7 +78,10 @@
         {#each report.failed as event (event.partId + (event.reason ?? ""))}
           <p class="alert-line">
             {event.reason
-              ? t("toast.autostart.failedReason", { name: event.partName, reason: event.reason })
+              ? t("toast.autostart.failedReason", {
+                  name: event.partName,
+                  reason: reasonText(event) ?? event.reason,
+                })
               : t("toast.autostart.failed", { name: event.partName })}
           </p>
         {/each}

@@ -4,6 +4,7 @@
   import { t } from "$lib/i18n.svelte";
   import { MAX_RECENT, RECENT_PREVIEW, type RecentScript } from "$lib/recent";
   import { isPending, startScript } from "$lib/runs.svelte";
+  import type { ScriptSource } from "$lib/types";
   import Icon from "./Icon.svelte";
 
   let {
@@ -15,7 +16,7 @@
     recent?: RecentScript[];
     now?: number;
     onClearAll: () => void;
-    onRemoveRecent?: (partId: string, script: string) => void;
+    onRemoveRecent?: (partId: string, script: string, source?: ScriptSource | null) => void;
   } = $props();
 
   let expanded = $state(false);
@@ -51,22 +52,27 @@
         </tr>
       </thead>
       <tbody>
-        {#each visible as item (`${item.partId}::${item.script}::${item.at}`)}
+        {#each visible as item (`${item.partId}::${item.source ?? ""}::${item.script}::${item.at}`)}
+          {@const source = item.source}
           <tr>
             <td class="muted">{recentGroupName(item)}</td>
             <td>{recentPartName(item)}</td>
-            <td><span class="badge quiet">{item.script}</span></td>
+            <td>
+              <span class="badge quiet">
+                {item.script}{#if item.source === "python"} · {t("script.python")}{/if}
+              </span>
+            </td>
             <td class="muted">{t("overview.ago", { time: formatUptime(item.at, now) })}</td>
             <td class="row-actions">
-              <span title={startBlockReason(item.partId, item.script) ?? `${t("script.start")} ${item.script}`}>
+              <span title={startBlockReason(item.partId, item.script, undefined, source) ?? `${t("script.start")} ${item.script}`}>
                 <button
                   class="icon-btn ghost"
                   type="button"
-                  title={startBlockReason(item.partId, item.script) ?? `${t("script.start")} ${item.script}`}
-                  disabled={isPending(item.partId, item.script) || Boolean(startBlockReason(item.partId, item.script))}
+                  title={startBlockReason(item.partId, item.script, undefined, source) ?? `${t("script.start")} ${item.script}`}
+                  disabled={isPending(item.partId, item.script, source) || Boolean(startBlockReason(item.partId, item.script, undefined, source))}
                   onclick={(event) => {
                     event.stopPropagation();
-                    startScript(item.partId, item.script, dash.groups);
+                    startScript(item.partId, item.script, dash.groups, source);
                   }}
                 >
                   <Icon name="play" size={12} />
@@ -76,7 +82,7 @@
                 class="icon-btn ghost"
                 type="button"
                 title={t("overview.clearItem")}
-                onclick={() => onRemoveRecent?.(item.partId, item.script)}
+                onclick={() => onRemoveRecent?.(item.partId, item.script, item.source)}
               >×</button>
             </td>
           </tr>

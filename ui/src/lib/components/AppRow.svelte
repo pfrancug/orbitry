@@ -30,18 +30,29 @@
   const scripts = $derived(allScripts(part));
   const primary = $derived(primaryScript(part));
   const activeName = $derived(live?.script ?? primary?.name ?? null);
-  const activeScript = $derived(scripts.find((script) => script.name === activeName) ?? primary);
+  const activeSource = $derived(live?.source ?? primary?.source ?? null);
+  const activeScript = $derived(
+    scripts.find(
+      (script) =>
+        script.name === activeName &&
+        (activeSource == null || script.source == null || script.source === activeSource),
+    ) ??
+      scripts.find((script) => script.name === activeName) ??
+      primary,
+  );
   const missingDeps = $derived(isJsLike(part.kind) && !part.nodeModules);
   const databases = $derived(partDatabases(part));
   const aiSignals = $derived(aiSignalsForProject({ part }));
-  const run = $derived(activeName ? runningFor(part.id, activeName) : undefined);
-  const pending = $derived(activeName ? isPending(part.id, activeName) : false);
-  const blocked = $derived(activeName && !run ? startBlockReason(part.id, activeName) : null);
-  const warned = $derived(activeName && !run ? startWarnReason(part.id, activeName) : null);
+  const run = $derived(activeName ? runningFor(part.id, activeName, activeSource) : undefined);
+  const pending = $derived(
+    activeName ? isPending(part.id, activeName, activeSource) : false,
+  );
+  const blocked = $derived(activeName && !run ? startBlockReason(part.id, activeName, undefined, activeSource) : null);
+  const warned = $derived(activeName && !run ? startWarnReason(part.id, activeName, activeSource) : null);
   const ahkProjectHint = $derived.by(() => {
     const blockedAhk = scripts
       .filter((script) => script.source === "ahk")
-      .map((script) => startBlockReason(part.id, script.name))
+      .map((script) => startBlockReason(part.id, script.name, undefined, script.source))
       .find((reason) => Boolean(reason));
     return blockedAhk ?? null;
   });
@@ -56,10 +67,10 @@
   function scriptEnabled(index: number): boolean {
     const script = scripts[index];
     if (!script) return false;
-    if (isPending(part.id, script.name)) return false;
-    const run = runningFor(part.id, script.name);
+    if (isPending(part.id, script.name, script.source)) return false;
+    const run = runningFor(part.id, script.name, script.source);
     if (run) return true;
-    return !startBlockReason(part.id, script.name);
+    return !startBlockReason(part.id, script.name, undefined, script.source);
   }
 
   function enabledIndices(): number[] {
@@ -211,7 +222,7 @@
     <button
       class="app-main"
       type="button"
-      onclick={() => togglePart(part.id, live?.script ?? primary?.name)}
+      onclick={() => togglePart(part.id, live?.script ?? primary?.name, live?.source ?? primary?.source ?? null)}
     >
       <div class="app-id">
         <div class="app-name">
@@ -279,7 +290,7 @@
             title={blocked ?? warned ?? (run ? `${t("script.stop")} ${scriptLabel(activeScript)}` : `${t("script.start")} ${scriptLabel(activeScript)}`)}
             onclick={(event) => {
               event.stopPropagation();
-              toggleScript(part.id, activeScript.name, dash.groups);
+              toggleScript(part.id, activeScript.name, dash.groups, activeScript.source);
             }}
           >
             {#if run}
@@ -317,9 +328,9 @@
               style={`top:${menuPos.top}px;left:${menuPos.left}px${menuPos.maxHeight !== undefined ? `;max-height:${menuPos.maxHeight}px` : ""}`}
             >
               {#each scripts as script, index (scriptEachKey(script))}
-                {@const itemRun = runningFor(part.id, script.name)}
-                {@const itemPending = isPending(part.id, script.name)}
-                {@const itemBlocked = !itemRun ? startBlockReason(part.id, script.name) : null}
+                {@const itemRun = runningFor(part.id, script.name, script.source)}
+                {@const itemPending = isPending(part.id, script.name, script.source)}
+                {@const itemBlocked = !itemRun ? startBlockReason(part.id, script.name, undefined, script.source) : null}
                 {@const itemDisabled = itemPending || Boolean(itemBlocked)}
                 <span class="script-tip" title={itemBlocked ?? script.command}>
                   <button
@@ -333,7 +344,7 @@
                     onclick={(event) => {
                       event.stopPropagation();
                       closeMenu(true);
-                      toggleScript(part.id, script.name, dash.groups);
+                      toggleScript(part.id, script.name, dash.groups, script.source);
                     }}
                   >
                     <span>{scriptLabel(script)}</span>
@@ -341,6 +352,8 @@
                       <em class="blocked">{itemBlocked}</em>
                     {:else if script.source === "ahk"}
                       <em>{script.sourceName || "AHK"}</em>
+                    {:else if script.source === "python"}
+                      <em>{script.sourceName || t("script.python")}</em>
                     {:else if scriptSourceDiffers(script)}
                       <em>{t("script.viaRoot", { name: script.sourceName || t("script.workspace") })}</em>
                     {/if}

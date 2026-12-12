@@ -1,12 +1,16 @@
 use super::*;
+use crate::config::ScriptKind;
+use crate::ports_resolve::ScriptTarget;
+use crate::scripts::ScriptSource;
 
 pub fn detect_static_ports(
     dir: &Path,
     scripts: &[DetectedScript],
     script_filter: Option<&str>,
     framework: Option<&str>,
+    source: Option<ScriptSource>,
 ) -> Vec<PortInfo> {
-    detect_ports(dir, scripts, script_filter, framework, false)
+    detect_ports(dir, scripts, script_filter, framework, source, false)
 }
 
 /// Ports a script is expected to bring up, including children started by a
@@ -16,8 +20,41 @@ pub fn detect_expected_ports(
     scripts: &[DetectedScript],
     script_filter: Option<&str>,
     framework: Option<&str>,
+    source: Option<ScriptSource>,
 ) -> Vec<PortInfo> {
-    detect_ports(dir, scripts, script_filter, framework, true)
+    detect_ports(dir, scripts, script_filter, framework, source, true)
+}
+
+/// True when the script is one of the package's own `package.json` scripts.
+/// `None` keeps the historical source-less behavior. A plugin script (Python,
+/// AutoHotkey) is not in `package.json`, so neither its commands, its inline
+/// env, nor the JS framework/config defaults say anything about its ports.
+fn is_package_script(source: Option<ScriptSource>) -> bool {
+    matches!(
+        source,
+        None | Some(ScriptSource::Package) | Some(ScriptSource::Workspace)
+    )
+}
+
+/// Name and (when known) source match. A source-less caller keeps the
+/// historical name-only match.
+fn script_matches(script: &DetectedScript, name: &str, source: Option<ScriptSource>) -> bool {
+    script.name == name && source.is_none_or(|source| script.source == source)
+}
+
+/// Framework used for a default port. A Python script always uses the Python
+/// default, whatever the JS package/config in the same directory declares; an
+/// AutoHotkey script has no default port.
+fn framework_for(
+    source: Option<ScriptSource>,
+    explicit: Option<&str>,
+    dir: &Path,
+) -> Option<String> {
+    match source {
+        Some(ScriptSource::Python) => Some("python".to_string()),
+        Some(ScriptSource::Ahk) => None,
+        _ => explicit.map(str::to_string).or_else(|| infer_framework(dir)),
+    }
 }
 
 pub fn detect_ports(
@@ -25,20 +62,38 @@ pub fn detect_ports(
     scripts: &[DetectedScript],
     script_filter: Option<&str>,
     framework: Option<&str>,
+    source: Option<ScriptSource>,
     include_composite_children: bool,
 ) -> Vec<PortInfo> {
-    let filters: Vec<Option<String>> = if let Some(name) = script_filter {
-        vec![Some(name.to_string())]
+    let filters: Vec<(Option<String>, Option<ScriptSource>)> = if let Some(name) = script_filter {
+        vec![(Some(name.to_string()), source)]
     } else if !scripts.is_empty() {
-        scripts.iter().map(|script| Some(script.name.clone())).collect()
+        // With no explicit filter, each script brings its own source so a
+        // same-name script from another plugin is never mixed in.
+        scripts
+            .iter()
+            .map(|script| (Some(script.name.clone()), Some(script.source)))
+            .collect()
     } else {
-        vec![None]
+        vec![(None, source)]
     };
 
-    let own_serves = package_can_bind(dir, scripts, script_filter);
+    let own_serves = package_can_bind(dir, scripts, script_filter, source);
     let mut ports = Vec::new();
-    for filter in filters {
-        let targets = resolve_script_targets(dir, filter.as_deref());
+    for (filter, filter_source) in filters {
+        // Only a `package.json` script can delegate to a composite or a
+        // workspace package. A plugin script (Python, AutoHotkey) happens to
+        // share the name of a `package.json` script here; expanding that
+        // foreign graph would attach the child package's ports to it.
+        let targets = if is_package_script(filter_source) {
+            resolve_script_targets(dir, filter.as_deref())
+        } else {
+            vec![ScriptTarget {
+                dir: dir.to_path_buf(),
+                script: filter.clone(),
+                name: None,
+            }]
+        };
         for target in targets {
             let foreign = !is_same_dir(&target.dir, dir);
             if foreign && !include_composite_children {
@@ -47,15 +102,34 @@ pub fn detect_ports(
             if !foreign && !own_serves {
                 continue;
             }
-            if foreign && !script_starts_server(&target.dir, target.script.as_deref()) {
+            if foreign
+                && is_package_script(filter_source)
+                && !script_starts_server(&target.dir, target.script.as_deref())
+            {
                 continue;
             }
             let mut found = Vec::new();
             let script_name = target.script.as_deref().or(filter.as_deref());
-            collect_local_ports(&target.dir, script_name, &mut found);
+            let target_scripts = if foreign { &[][..] } else { scripts };
+            collect_local_ports(
+                &target.dir,
+                target_scripts,
+                script_name,
+                filter_source,
+                &mut found,
+            );
             if found.is_empty() {
-                if script_starts_server(&target.dir, script_name) {
-                    let inferred = infer_framework(&target.dir);
+                // A foreign package was already required to look like a
+                // server above; for this package the script kind decides.
+                // The gate stays kind-aware for this source only: a foreign
+                // target can never come from a plugin script.
+                let allow_default = if foreign {
+                    is_package_script(filter_source)
+                } else {
+                    default_port_allowed(&target.dir, target_scripts, script_name, filter_source)
+                };
+                if allow_default {
+                    let inferred = framework_for(filter_source, None, &target.dir);
                     if let Some(port) = inferred.as_deref().and_then(default_port_for) {
                         merge_ports(&mut found, PortInfo::named(port, PortSource::Default, target.name.clone()));
                     }
@@ -73,14 +147,16 @@ pub fn detect_ports(
 
     if ports.is_empty() && own_serves && !include_composite_children {
         let allow_default = match script_filter {
-            Some(name) => script_starts_server(dir, Some(name)),
-            None => scripts.is_empty()
-                || scripts.iter().any(|script| script_starts_server(dir, Some(&script.name))),
+            Some(name) => default_port_allowed(dir, scripts, Some(name), source),
+            None if scripts.is_empty() => {
+                !is_package_script(source) || script_starts_server(dir, None)
+            }
+            None => scripts
+                .iter()
+                .any(|script| default_port_allowed(dir, scripts, Some(&script.name), Some(script.source))),
         };
         if allow_default {
-            let inferred = framework
-                .map(str::to_string)
-                .or_else(|| infer_framework(dir));
+            let inferred = framework_for(source, framework, dir);
             if let Some(port) = inferred.as_deref().and_then(default_port_for) {
                 merge_ports(&mut ports, PortInfo::new(port, PortSource::Default));
             }
@@ -99,7 +175,17 @@ pub fn is_same_dir(a: &Path, b: &Path) -> bool {
     paths_equal(&a.to_string_lossy(), &b.to_string_lossy())
 }
 
-pub fn package_can_bind(dir: &Path, scripts: &[DetectedScript], script_filter: Option<&str>) -> bool {
+pub fn package_can_bind(
+    dir: &Path,
+    scripts: &[DetectedScript],
+    script_filter: Option<&str>,
+    source: Option<ScriptSource>,
+) -> bool {
+    if !is_package_script(source) {
+        // A plugin script is not a `package.json` script; its own kind and
+        // command decide whether it can bind (see `default_port_allowed`).
+        return true;
+    }
     if !dir.join("package.json").exists() {
         return true;
     }
@@ -117,17 +203,27 @@ pub fn package_can_bind(dir: &Path, scripts: &[DetectedScript], script_filter: O
     }
 }
 
-pub fn collect_local_ports(dir: &Path, script_filter: Option<&str>, ports: &mut Vec<PortInfo>) {
-    let env = env_port_bindings(dir, script_filter);
+pub fn collect_local_ports(
+    dir: &Path,
+    scripts: &[DetectedScript],
+    script_filter: Option<&str>,
+    source: Option<ScriptSource>,
+    ports: &mut Vec<PortInfo>,
+) {
+    let env = env_port_bindings(dir, script_filter, source);
     for (key, &port) in &env {
         if is_port_env_key(key) {
             merge_ports(ports, PortInfo::new(port, PortSource::Env));
         }
     }
     collect_env_ports(dir, ports);
-    collect_config_ports(dir, ports, script_filter);
-    collect_flag_ports(dir, &[], script_filter, ports);
-    collect_source_ports(dir, ports, &env);
+    if is_package_script(source) {
+        collect_config_ports(dir, ports, script_filter);
+    }
+    collect_flag_ports(dir, scripts, script_filter, source, ports);
+    if is_package_script(source) {
+        collect_source_ports(dir, ports, &env);
+    }
 }
 
 pub fn ports_from_log(line: &str) -> Vec<PortInfo> {
@@ -272,15 +368,19 @@ pub fn collect_flag_ports(
     dir: &Path,
     scripts: &[DetectedScript],
     script_filter: Option<&str>,
+    source: Option<ScriptSource>,
     ports: &mut Vec<PortInfo>,
 ) {
     let mut commands: Vec<String> = scripts
         .iter()
         .filter(|script| script_filter.map(|name| script.name == name).unwrap_or(true))
+        .filter(|script| source.is_none_or(|source| script.source == source))
         .map(|script| script.command.clone())
         .collect();
 
-    if commands.is_empty() {
+    // A plugin script's flags are only in its own command; the package's
+    // `package.json` commands must never leak into it.
+    if commands.is_empty() && is_package_script(source) {
         if let Some(from_pkg) = package_script_commands(dir, script_filter) {
             commands = from_pkg;
         }
@@ -290,6 +390,14 @@ pub fn collect_flag_ports(
         for port in ports_from_flags(&command) {
             merge_ports(ports, PortInfo::new(port, PortSource::Flag));
         }
+        for (key, port) in bindings_from_inline_env(&command) {
+            if is_port_env_key(&key) {
+                merge_ports(
+                    ports,
+                    PortInfo::named(port, PortSource::Env, Some(label_from_port_env_key(&key))),
+                );
+            }
+        }
     }
 }
 
@@ -298,6 +406,113 @@ pub fn script_starts_server(dir: &Path, script: Option<&str>) -> bool {
         return true;
     };
     commands.iter().any(|command| command_starts_server(command))
+}
+
+/// Whether the framework default port (8000 for Python, 5173 for Vite, …) may
+/// be attached to a script without an explicitly detected port.
+///
+/// A `ScriptKind::Other` script — a CLI entry point, a lint step, a plain
+/// `python manage.py` — is not a server unless its exact command shows one, so
+/// it gets no default port. Real dev/preview scripts keep their existing
+/// behavior, and explicit `--port` / `PORT=` / env / config ports are never
+/// affected by this gate. A known source only considers that plugin's
+/// same-name scripts, and package scripts alone consult `package.json`.
+fn default_port_allowed(
+    dir: &Path,
+    scripts: &[DetectedScript],
+    filter: Option<&str>,
+    source: Option<ScriptSource>,
+) -> bool {
+    let Some(name) = filter else {
+        // No named script: `package.json` decides for package scripts; a
+        // plugin script without metadata may still be a server.
+        if !scripts.is_empty() {
+            return scripts.iter().any(|script| {
+                default_port_allowed(dir, scripts, Some(&script.name), Some(script.source))
+            });
+        }
+        return !is_package_script(source) || script_starts_server(dir, None);
+    };
+    if is_package_script(source) && !script_starts_server(dir, Some(name)) {
+        return false;
+    }
+    let mut matching = scripts
+        .iter()
+        .filter(|script| script_matches(script, name, source));
+    let Some(first) = matching.next() else {
+        // No script metadata (e.g. a manager spawn with an empty list): keep
+        // the historical package-command decision.
+        return true;
+    };
+    std::iter::once(first).chain(matching).any(|script| {
+        // Package scripts keep their historical default-port behavior (the
+        // command check above already decided); only a non-package `Other`
+        // script needs positive server evidence in its exact command.
+        is_package_script(Some(script.source))
+            || script.kind != ScriptKind::Other
+            || command_has_server_evidence(&script.command)
+    })
+}
+
+/// Positive server evidence in an exact plugin command. A deliberately small
+/// marker list: it only gates the *default* port for non-package `Other`
+/// scripts. Markers match whole tokens, so "observe", "preserve" and
+/// "listener" do not count as "serve"/"listen".
+fn command_has_server_evidence(command: &str) -> bool {
+    const MARKERS: &[&str] = &[
+        "vite",
+        "next dev",
+        "next start",
+        "nuxt",
+        "astro",
+        "remix",
+        "webpack",
+        "serve",
+        "runserver",
+        "uvicorn",
+        "gunicorn",
+        "hypercorn",
+        "http.server",
+        "flask run",
+        "fastapi",
+        "app.run",
+        "listen",
+        "tsx",
+        "ts-node",
+        "nodemon",
+        "cargo run",
+        "go run",
+        "dotnet run",
+    ];
+    let lower = command.to_ascii_lowercase();
+    MARKERS.iter().any(|marker| marker_in_words(&lower, marker))
+}
+
+/// True when `marker` occurs in `text` as a whole token (not inside a longer
+/// identifier such as "observe" or "listener").
+fn marker_in_words(text: &str, marker: &str) -> bool {
+    let mut from = 0;
+    while let Some(index) = text[from..].find(marker) {
+        let start = from + index;
+        let end = start + marker.len();
+        let before_ok = text[..start]
+            .chars()
+            .next_back()
+            .is_none_or(|ch| !is_marker_word_char(ch));
+        let after_ok = text[end..]
+            .chars()
+            .next()
+            .is_none_or(|ch| !is_marker_word_char(ch));
+        if before_ok && after_ok {
+            return true;
+        }
+        from = start + marker.chars().next().map(char::len_utf8).unwrap_or(1);
+    }
+    false
+}
+
+fn is_marker_word_char(ch: char) -> bool {
+    ch.is_ascii_alphanumeric() || ch == '_'
 }
 
 pub fn command_starts_server(command: &str) -> bool {
@@ -820,7 +1035,11 @@ pub fn assignment_env_keys(stmt: &str) -> Vec<String> {
     keys
 }
 
-pub fn env_port_bindings(dir: &Path, script_filter: Option<&str>) -> HashMap<String, u16> {
+pub fn env_port_bindings(
+    dir: &Path,
+    script_filter: Option<&str>,
+    source: Option<ScriptSource>,
+) -> HashMap<String, u16> {
     let mut map = HashMap::new();
     const NAMES: &[&str] = &[
         ".env",
@@ -836,10 +1055,13 @@ pub fn env_port_bindings(dir: &Path, script_filter: Option<&str>) -> HashMap<Str
             }
         }
     }
-    if let Some(commands) = package_script_commands(dir, script_filter) {
-        for command in commands {
-            for (key, port) in bindings_from_inline_env(&command) {
-                map.insert(key, port);
+    // Inline `PORT=…` prefixes belong to `package.json` commands only.
+    if is_package_script(source) {
+        if let Some(commands) = package_script_commands(dir, script_filter) {
+            for command in commands {
+                for (key, port) in bindings_from_inline_env(&command) {
+                    map.insert(key, port);
+                }
             }
         }
     }
@@ -928,4 +1150,77 @@ pub fn ports_from_assignment_rhs(stmt: &str) -> Vec<u16> {
         }
     }
     ports
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::ScriptScope;
+
+    fn script(name: &str, command: &str, kind: ScriptKind, source: ScriptSource) -> DetectedScript {
+        DetectedScript {
+            name: name.into(),
+            command: command.into(),
+            kind,
+            scope: ScriptScope::Shared,
+            cwd: None,
+            source,
+            source_name: None,
+            label: None,
+            ahk_version: None,
+            blocked_reason: None,
+            autostart_eligible: false,
+        }
+    }
+
+    #[test]
+    fn server_evidence_matches_whole_tokens_only() {
+        assert!(command_has_server_evidence("serve -s build"));
+        assert!(command_has_server_evidence("python -m http.server 8000"));
+        assert!(command_has_server_evidence("uvicorn app:main"));
+        assert!(command_has_server_evidence("node --listen 0.0.0.0"));
+        assert!(command_has_server_evidence("tsx src/server.ts"));
+        assert!(command_has_server_evidence("cargo run"));
+        // Substrings of longer identifiers are not evidence.
+        assert!(!command_has_server_evidence("python observe.py"));
+        assert!(!command_has_server_evidence("preserve-data"));
+        assert!(!command_has_server_evidence("listener.js"));
+    }
+
+    #[test]
+    fn package_other_scripts_keep_their_default_port_gate() {
+        let dir = std::env::temp_dir().join(format!(
+            "orbitry-detect-evidence-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("package.json"),
+            r#"{"name":"x","scripts":{"lint":"eslint ."}}"#,
+        )
+        .unwrap();
+        let scripts = vec![script(
+            "lint",
+            "eslint .",
+            ScriptKind::Other,
+            ScriptSource::Package,
+        )];
+        assert!(
+            default_port_allowed(&dir, &scripts, Some("lint"), Some(ScriptSource::Package)),
+            "a package Other script keeps its historical default-port behavior"
+        );
+
+        let python = vec![script(
+            "lint",
+            "python lint.py",
+            ScriptKind::Other,
+            ScriptSource::Python,
+        )];
+        assert!(
+            !default_port_allowed(&dir, &python, Some("lint"), Some(ScriptSource::Python)),
+            "a non-package Other script still needs server evidence"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

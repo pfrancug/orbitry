@@ -16,7 +16,7 @@ use orbitry_core::{
     ahk_status, apply_port_overrides, attach_run_warnings, autostart_status, bridge_status,
     plugins_status,
     clamp_log_limit_mb, config_fingerprint, diff_groups,
-    evaluate_warnings, export_cache, group_projects, load_config, paths_equal,
+    evaluate_warnings, export_cache, find_script_by_name, group_projects, load_config, paths_equal,
     empty_models_inventory, load_models_cache, load_scan_cache, models_cache_path, now_ms,
     prune_autostart_apps, refresh_compose, resolve_autostart_entries, run_app_autostart,
     run_compose_action, compose_logs, save_config, save_models_cache, save_scan_cache,
@@ -29,7 +29,7 @@ use orbitry_core::{
     MetricsHub, MetricsSnapshot, ModelsInventory, ModelsScanState, OpenInTargets, PortOverride,
     ProcessManager, Project,
     RepoGroup, Run, RunStatus, ScanAreaState, ScanProgress, SCANNER_VERSION, ScanCache,
-    ScanDiff, ScanStatus, StartError, Subscription, Warning, WarningSeverity,
+    ScanDiff, ScanStatus, ScriptSource, StartError, Subscription, Warning, WarningSeverity,
 };
 use serde::{Deserialize, Serialize};
 use tokio::sync::broadcast;

@@ -3,8 +3,8 @@ import { applyAppAutostartReport } from "./dashboard/autostart.svelte";
 import { dash } from "./dashboard/state.svelte";
 import { startBlockReason } from "./dashboard/visibility.svelte";
 import { groupNameFor } from "./format";
-import { loadRecent, rememberRecent } from "./recent";
-import type { AppWarning, ProjectPart, RepoGroup, Run, ScanAreaKey, ScanAreaProgress, ScanAreaState, ScanPhase, ScanProgress } from "./types";
+import { loadRecent, rememberRecent, sourcesMatch } from "./recent";
+import type { AppWarning, ProjectPart, RepoGroup, Run, ScanAreaKey, ScanAreaProgress, ScanAreaState, ScanPhase, ScanProgress, ScriptSource } from "./types";
 
 
 export const runState = $state({
@@ -13,6 +13,8 @@ export const runState = $state({
   selectedId: null as string | null,
   selectedPartId: null as string | null,
   selectedScript: null as string | null,
+  /** Source of the selected script when known; disambiguates shared names. */
+  selectedSource: null as ScriptSource | null,
   panelOpen: false,
   error: null as string | null,
   pending: {} as Record<string, boolean>,
@@ -183,8 +185,10 @@ export function startScanProgressEvents(): () => void {
   return stop;
 }
 
-function keyOf(partId: string, script: string): string {
-  return `${partId}::${script}`;
+/** Pending identity: part + script + source, so a Python `dev` and a Node
+ * `dev` never block each other. Source-less callers (install) stay name-only. */
+function keyOf(partId: string, script: string, source?: ScriptSource | null): string {
+  return `${partId}::${script}::${source ?? ""}`;
 }
 
 export function upsertRun(run: Run) {
@@ -219,7 +223,10 @@ function rememberRunningRuns(runs: Run[]) {
     if (rememberedRunIds.has(run.id)) continue;
     rememberedRunIds.add(run.id);
     const existing = loadRecent().find(
-      (item) => item.partId === run.partId && item.script === run.script,
+      (item) =>
+        item.partId === run.partId &&
+        item.script === run.script &&
+        sourcesMatch(item.source, run.source),
     );
     // Already stamped at this launch (e.g. the UI start path just did it).
     if (existing && existing.at >= run.startedAt) continue;
@@ -229,25 +236,41 @@ function rememberRunningRuns(runs: Run[]) {
         partName: run.partName || run.partId,
         groupName: groupNameFor(run.partId, dash.groups),
         script: run.script,
+        ...(run.source ? { source: run.source } : {}),
       },
       run.startedAt,
     );
   }
 }
 
-export function runningFor(partId: string, script?: string | null): Run | undefined {
-  return runState.runs.find(
-    (run) =>
-      run.status === "running" &&
-      run.partId === partId &&
-      (script == null || run.script === script),
+/**
+ * A known source must match exactly: the running Node `dev` is a different
+ * run from a Python `dev`. A source-less caller, or a legacy run persisted
+ * without a source, matches by part+name alone — two known sources never
+ * cross-match.
+ */
+function runMatches(run: Run, partId: string, script?: string | null, source?: ScriptSource | null): boolean {
+  return (
+    run.partId === partId &&
+    (script == null || run.script === script) &&
+    sourcesMatch(run.source, source)
   );
 }
 
-export function latestRun(partId: string, script?: string | null): Run | undefined {
-  return runState.runs.find(
-    (run) => run.partId === partId && (script == null || run.script === script),
-  );
+export function runningFor(
+  partId: string,
+  script?: string | null,
+  source?: ScriptSource | null,
+): Run | undefined {
+  return runState.runs.find((run) => run.status === "running" && runMatches(run, partId, script, source));
+}
+
+export function latestRun(
+  partId: string,
+  script?: string | null,
+  source?: ScriptSource | null,
+): Run | undefined {
+  return runState.runs.find((run) => runMatches(run, partId, script, source));
 }
 
 /** Element that opened the details panel; focus returns to it on close. */
@@ -276,6 +299,7 @@ export function closePanel() {
   runState.panelOpen = false;
   runState.selectedPartId = null;
   runState.selectedScript = null;
+  runState.selectedSource = null;
   restorePanelFocus();
 }
 
@@ -287,7 +311,12 @@ export function setPanelOpen(open: boolean) {
   closePanel();
 }
 
-export function selectPart(partId: string, script?: string, openPanel = true) {
+export function selectPart(
+  partId: string,
+  script?: string,
+  openPanel = true,
+  source: ScriptSource | null = null,
+) {
   // Record the opener only on the closed -> open transition, so in-panel
   // reselection (script picker, start/stop flows) never overwrites it.
   const opening = openPanel && !runState.panelOpen;
@@ -295,12 +324,15 @@ export function selectPart(partId: string, script?: string, openPanel = true) {
   runState.selectedPartId = partId;
   if (script) {
     runState.selectedScript = script;
+    runState.selectedSource = source;
   } else if (!runState.selectedScript) {
     const live = runningFor(partId);
     runState.selectedScript = live?.script ?? null;
+    runState.selectedSource = live?.source ?? null;
   }
   const run =
-    runningFor(partId, runState.selectedScript) ?? latestRun(partId, runState.selectedScript);
+    runningFor(partId, runState.selectedScript, runState.selectedSource) ??
+    latestRun(partId, runState.selectedScript, runState.selectedSource);
   runState.selectedId = run?.id ?? null;
   if (openPanel) runState.panelOpen = true;
 }
@@ -308,14 +340,17 @@ export function selectPart(partId: string, script?: string, openPanel = true) {
 /** Select an app, or close the panel if this app is already selected and open.
  * Opening goes through selectPart, which records the panel trigger; closing
  * goes through closePanel, which restores focus to it. */
-export function togglePart(partId: string, script?: string) {
+export function togglePart(partId: string, script?: string, source: ScriptSource | null = null) {
   const samePart = runState.selectedPartId === partId;
-  const sameScript = !script || script === runState.selectedScript;
+  const sameScript =
+    !script ||
+    (script === runState.selectedScript &&
+      (source == null || runState.selectedSource == null || source === runState.selectedSource));
   if (samePart && sameScript && runState.panelOpen) {
     closePanel();
     return;
   }
-  selectPart(partId, script, true);
+  selectPart(partId, script, true, source);
 }
 
 export function restoreSelection(_parts: ProjectPart[]) {
@@ -329,6 +364,7 @@ export function openRun(id: string, openPanel = true) {
   if (run) {
     runState.selectedPartId = run.partId;
     runState.selectedScript = run.script;
+    runState.selectedSource = run.source ?? null;
   }
   if (openPanel) runState.panelOpen = true;
   pinLogTab(id);
@@ -366,12 +402,17 @@ export function logTabRuns(): Run[] {
   return tabs;
 }
 
-export function isPending(partId: string, script: string): boolean {
-  return Boolean(runState.pending[keyOf(partId, script)]);
+export function isPending(partId: string, script: string, source?: ScriptSource | null): boolean {
+  return Boolean(runState.pending[keyOf(partId, script, source)]);
 }
 
-async function withPending(partId: string, script: string, work: () => Promise<void>) {
-  const key = keyOf(partId, script);
+async function withPending(
+  partId: string,
+  script: string,
+  source: ScriptSource | null | undefined,
+  work: () => Promise<void>,
+) {
+  const key = keyOf(partId, script, source);
   if (runState.pending[key]) return;
   runState.pending[key] = true;
   runState.error = null;
@@ -384,7 +425,13 @@ async function withPending(partId: string, script: string, work: () => Promise<v
   }
 }
 
-function remember(partId: string, script: string, groups: RepoGroup[], at?: number) {
+function remember(
+  partId: string,
+  script: string,
+  groups: RepoGroup[],
+  at?: number,
+  source?: ScriptSource | null,
+) {
   const partName =
     groups.flatMap((group) => group.parts).find((part) => part.id === partId)?.name ?? partId;
   // Stamp recency at launch (the run's server startedAt), not at the moment
@@ -396,30 +443,36 @@ function remember(partId: string, script: string, groups: RepoGroup[], at?: numb
       partName,
       groupName: groupNameFor(partId, groups),
       script,
+      ...(source ? { source } : {}),
     },
     at,
   );
 }
 
-export async function toggleScript(partId: string, script: string, groups: RepoGroup[] = []) {
-  const existing = runningFor(partId, script);
+export async function toggleScript(
+  partId: string,
+  script: string,
+  groups: RepoGroup[] = [],
+  source?: ScriptSource | null,
+) {
+  const existing = runningFor(partId, script, source);
   if (!existing) {
-    const blocked = startBlockReason(partId, script);
+    const blocked = startBlockReason(partId, script, undefined, source);
     if (blocked) {
       runState.error = blocked;
       return;
     }
   }
-  await withPending(partId, script, async () => {
+  await withPending(partId, script, source, async () => {
     if (existing) {
-      const run = await stopRun(existing.id, { partId, script });
+      const run = await stopRun(existing.id, { partId, script, source });
       upsertRun(run);
-      selectPart(partId, script, runState.panelOpen);
+      selectPart(partId, script, runState.panelOpen, source);
     } else {
-      const run = await startRun(partId, script);
+      const run = await startRun(partId, script, source);
       upsertRun(run);
-      remember(partId, script, groups, run.startedAt);
-      selectPart(partId, script, runState.panelOpen);
+      remember(partId, script, groups, run.startedAt, source);
+      selectPart(partId, script, runState.panelOpen, source);
       openRun(run.id, runState.panelOpen);
     }
   });
@@ -427,7 +480,7 @@ export async function toggleScript(partId: string, script: string, groups: RepoG
 
 export async function startInstall(partId: string, groups: RepoGroup[] = []) {
   if (runningFor(partId, "install") || isPending(partId, "install")) return;
-  await withPending(partId, "install", async () => {
+  await withPending(partId, "install", null, async () => {
     const run = await requestInstall(partId);
     upsertRun(run);
     remember(partId, "install", groups, run.startedAt);
@@ -436,54 +489,64 @@ export async function startInstall(partId: string, groups: RepoGroup[] = []) {
   });
 }
 
-export async function startScript(partId: string, script: string, groups: RepoGroup[] = []) {
-  if (runningFor(partId, script) || isPending(partId, script)) return;
-  const blocked = startBlockReason(partId, script);
+export async function startScript(
+  partId: string,
+  script: string,
+  groups: RepoGroup[] = [],
+  source?: ScriptSource | null,
+) {
+  if (runningFor(partId, script, source) || isPending(partId, script, source)) return;
+  const blocked = startBlockReason(partId, script, undefined, source);
   if (blocked) {
     runState.error = blocked;
     return;
   }
-  await withPending(partId, script, async () => {
-    const run = await startRun(partId, script);
+  await withPending(partId, script, source, async () => {
+    const run = await startRun(partId, script, source);
     upsertRun(run);
-    remember(partId, script, groups, run.startedAt);
-    selectPart(partId, script, runState.panelOpen);
+    remember(partId, script, groups, run.startedAt, source);
+    selectPart(partId, script, runState.panelOpen, source);
     openRun(run.id, runState.panelOpen);
   });
 }
 
-export async function stopScript(partId: string, script: string) {
-  const existing = runningFor(partId, script);
+export async function stopScript(partId: string, script: string, source?: ScriptSource | null) {
+  const existing = runningFor(partId, script, source);
   // Always ask the server (like Stop all): even if the client list is stale,
   // partId+script resolves the live run the same way stop_all discovers ids.
-  await withPending(partId, script, async () => {
-    const run = await stopRun(existing?.id, { partId, script });
+  await withPending(partId, script, source, async () => {
+    const run = await stopRun(existing?.id, { partId, script, source });
     upsertRun(run);
-    selectPart(partId, script, runState.panelOpen);
+    selectPart(partId, script, runState.panelOpen, source);
   });
 }
 
-export async function restartScript(partId: string, script: string, groups: RepoGroup[] = []) {
-  const existing = runningFor(partId, script);
+export async function restartScript(
+  partId: string,
+  script: string,
+  groups: RepoGroup[] = [],
+  source?: ScriptSource | null,
+) {
+  const existing = runningFor(partId, script, source);
   // Only gate start-only blocks when nothing is running yet.
   if (!existing) {
-    const blocked = startBlockReason(partId, script);
+    const blocked = startBlockReason(partId, script, undefined, source);
     if (blocked) {
       runState.error = blocked;
       return;
     }
   }
-  await withPending(partId, script, async () => {
-    const stopped = await stopRun(existing?.id, { partId, script }).catch((err: unknown) => {
+  await withPending(partId, script, source, async () => {
+    const stopped = await stopRun(existing?.id, { partId, script, source }).catch((err: unknown) => {
       // No live run is fine for restart-from-idle; other errors still fail.
       if (err instanceof Error && /run not found/i.test(err.message)) return null;
       throw err;
     });
     if (stopped) upsertRun(stopped);
-    const run = await startRun(partId, script);
+    const run = await startRun(partId, script, source);
     upsertRun(run);
-    remember(partId, script, groups, run.startedAt);
-    selectPart(partId, script, runState.panelOpen);
+    remember(partId, script, groups, run.startedAt, source);
+    selectPart(partId, script, runState.panelOpen, source);
     openRun(run.id, runState.panelOpen);
   });
 }
@@ -495,7 +558,7 @@ export async function stopSelected() {
   if (!current || current.status !== "running") return;
   runState.error = null;
   try {
-    const run = await stopRun(id, { partId: current.partId, script: current.script });
+    const run = await stopRun(id, { partId: current.partId, script: current.script, source: current.source });
     upsertRun(run);
   } catch (err: unknown) {
     runState.error = err instanceof Error ? err.message : "Could not stop the process.";

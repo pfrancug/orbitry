@@ -61,6 +61,9 @@ impl ProcessManager {
             }
         };
         for mut info in persisted {
+            // `source` loads as persisted: a registry written before the field
+            // existed yields `None` (legacy unknown) and is adopted as-is; it
+            // is matched by part+script until the run stops.
             let id = info.id.clone();
             let was_running = info.status == RunStatus::Running;
             if was_running {
@@ -122,6 +125,7 @@ impl ProcessManager {
         script: String,
         cwd: Option<String>,
         source: ScriptSource,
+        scripts: &[DetectedScript],
         command: Option<String>,
     ) -> Result<Run, StartError> {
         let target = match source {
@@ -144,6 +148,7 @@ impl ProcessManager {
                 })?;
                 SpawnTarget::Ahk { exe, script: script_path }
             }
+            ScriptSource::Python => python_command_target(command.as_deref())?,
             _ => SpawnTarget::Npm,
         };
         self.spawn_run(
@@ -152,6 +157,8 @@ impl ProcessManager {
             part_path,
             script,
             cwd,
+            source,
+            scripts,
             SpawnKind::Script,
             target,
         )
@@ -170,6 +177,8 @@ impl ProcessManager {
             part_path,
             "install".into(),
             None,
+            ScriptSource::Package,
+            &[],
             SpawnKind::Install,
             SpawnTarget::Npm,
         )
@@ -183,6 +192,8 @@ impl ProcessManager {
         part_path: String,
         script: String,
         cwd: Option<String>,
+        source: ScriptSource,
+        scripts: &[DetectedScript],
         kind: SpawnKind,
         target: SpawnTarget,
     ) -> Result<Run, StartError> {
@@ -205,6 +216,7 @@ impl ProcessManager {
                 run.info.status == RunStatus::Running
                     && run.info.part_id == part_id
                     && run.info.script == script
+                    && sources_compatible(run.info.source, Some(source))
             }) {
                 return Err(StartError::AlreadyRunning);
             }
@@ -221,6 +233,7 @@ impl ProcessManager {
             (SpawnKind::Script, SpawnTarget::Ahk { exe, script }) => {
                 ahk_command_label(exe, script)
             }
+            (SpawnKind::Script, SpawnTarget::Command { command }) => command_label(command),
             (SpawnKind::Script, SpawnTarget::Npm) => run_command_label(pm, &script),
         };
         let id = uuid::Uuid::new_v4().to_string();
@@ -232,10 +245,11 @@ impl ProcessManager {
         let (mut child, pid) = child_and_pid;
         let process_start = pid.and_then(process_start_time);
 
-        let mut expected_ports = match target {
-            SpawnTarget::Ahk { .. } => Vec::new(),
-            SpawnTarget::Npm => detect_expected_ports(&cwd, &[], Some(&script), None),
-        };
+        // The resolved script list (not an empty one) lets
+        // `default_port_allowed` gate a plugin `Other` script exactly like the
+        // scan does: no framework default unless the command shows a server.
+        let mut expected_ports =
+            expected_ports_for_target(&cwd, &script, source, scripts, &target);
         apply_port_overrides(&mut expected_ports, &part_id, &overrides);
 
         let info = Run {
@@ -245,6 +259,7 @@ impl ProcessManager {
             part_path,
             script: script.clone(),
             command: command.clone(),
+            source: Some(source),
             cwd: display_path(&cwd),
             pid,
             process_start,
@@ -303,17 +318,23 @@ impl ProcessManager {
     }
 
     /// Locate a live run the same way `stop_all` does (status + part + script).
-    pub async fn running_id_for(&self, part_id: &str, script: &str) -> Option<String> {
+    /// A known source prefers the exact run: a same-name script from another
+    /// plugin is a different run, so it is never chosen over the exact match.
+    /// An unknown side (legacy run persisted without a source, or a source-less
+    /// caller) keeps the historical part+name match.
+    pub async fn running_id_for(
+        &self,
+        part_id: &str,
+        script: &str,
+        source: Option<ScriptSource>,
+    ) -> Option<String> {
         let inner = self.inner.lock().await;
-        inner
-            .runs
-            .values()
-            .find(|rec| {
-                rec.info.status == RunStatus::Running
-                    && rec.info.part_id == part_id
-                    && rec.info.script == script
-            })
-            .map(|rec| rec.info.id.clone())
+        pick_running_id(
+            inner.runs.values().map(|rec| &rec.info),
+            part_id,
+            script,
+            source,
+        )
     }
 
     pub async fn stop(&self, id: &str) -> CoreResult<Run> {
@@ -368,14 +389,18 @@ impl ProcessManager {
     }
 
     pub async fn stop_all(&self) {
+        // Deterministic order (oldest launch first): every run is addressed by
+        // id, so source matching never depends on HashMap iteration order.
         let ids: Vec<String> = {
             let inner = self.inner.lock().await;
-            inner
+            let mut live: Vec<(i64, String)> = inner
                 .runs
                 .values()
                 .filter(|rec| rec.info.status == RunStatus::Running)
-                .map(|rec| rec.info.id.clone())
-                .collect()
+                .map(|rec| (rec.info.started_at, rec.info.id.clone()))
+                .collect();
+            live.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+            live.into_iter().map(|(_, id)| id).collect()
         };
         for id in ids {
             let _ = self.stop(&id).await;
@@ -729,5 +754,336 @@ impl ProcessManager {
             return;
         }
         cleanup_logs(self.log_limit_mb(), &running, &finished);
+    }
+}
+
+/// Two known sources must be equal (a Python `dev` never matches a running
+/// Node `dev`). An unknown side — a legacy run persisted without a source, or
+/// a source-less legacy request — keeps the historical part+name match.
+fn sources_compatible(run: Option<ScriptSource>, requested: Option<ScriptSource>) -> bool {
+    match (run, requested) {
+        (Some(run), Some(requested)) => run == requested,
+        _ => true,
+    }
+}
+
+/// True when a run is the exact live target of a start/stop request.
+fn is_live_target(run: &Run, part_id: &str, script: &str, source: Option<ScriptSource>) -> bool {
+    run.status == RunStatus::Running
+        && run.part_id == part_id
+        && run.script == script
+        && sources_compatible(run.source, source)
+}
+
+/// Resolve a start/stop request to one live run. An exact source match wins
+/// immediately. Otherwise the fallback is deterministic: a run without a
+/// source (legacy) first, then the oldest `started_at`, tie-broken by id, so
+/// two same-name runs never depend on HashMap iteration order.
+fn pick_running_id<'a>(
+    runs: impl Iterator<Item = &'a Run>,
+    part_id: &str,
+    script: &str,
+    source: Option<ScriptSource>,
+) -> Option<String> {
+    let mut legacy: Option<&Run> = None;
+    for run in runs {
+        if !is_live_target(run, part_id, script, source) {
+            continue;
+        }
+        if source.is_some() && run.source.is_some() {
+            return Some(run.id.clone());
+        }
+        let better = legacy.map_or(true, |current| {
+            (run.source.is_some(), run.started_at, &run.id)
+                < (current.source.is_some(), current.started_at, &current.id)
+        });
+        if better {
+            legacy = Some(run);
+        }
+    }
+    legacy.map(|run| run.id.clone())
+}
+
+/// Python scripts run their exact detected interpreter command directly.
+/// Missing or unparsable commands fail before anything is spawned.
+fn python_command_target(command: Option<&str>) -> Result<SpawnTarget, StartError> {
+    let command = command
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| StartError::Message("Python command missing".into()))?;
+    if parse_command_line(command).is_none() {
+        return Err(StartError::Message(format!(
+            "Python command has no executable: {command}"
+        )));
+    }
+    Ok(SpawnTarget::Command {
+        command: command.to_string(),
+    })
+}
+
+/// Expected ports of one spawn target. The resolved script list is passed so
+/// `default_port_allowed` can gate a plugin `Other` script by its kind, the
+/// same way the scan does (no framework default without server evidence).
+fn expected_ports_for_target(
+    cwd: &Path,
+    script: &str,
+    source: ScriptSource,
+    scripts: &[DetectedScript],
+    target: &SpawnTarget,
+) -> Vec<PortInfo> {
+    match target {
+        SpawnTarget::Ahk { .. } => Vec::new(),
+        SpawnTarget::Command { command } => {
+            let mut ports =
+                detect_expected_ports(cwd, scripts, Some(script), None, Some(source));
+            add_command_ports(&mut ports, command);
+            ports
+        }
+        SpawnTarget::Npm => {
+            detect_expected_ports(cwd, scripts, Some(script), None, Some(source))
+        }
+    }
+}
+
+/// Add `--port` flags and inline `PORT=…` prefixes from the exact command to
+/// the expected ports, beyond what the package/config scan already found.
+fn add_command_ports(ports: &mut Vec<PortInfo>, command: &str) {
+    for port in ports_from_flags(command) {
+        merge_ports(ports, PortInfo::new(port, PortSource::Flag));
+    }
+    for (key, port) in bindings_from_inline_env(command) {
+        if is_port_env_key(&key) {
+            merge_ports(
+                ports,
+                PortInfo::named(port, PortSource::Env, Some(label_from_port_env_key(&key))),
+            );
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn python_source_maps_to_a_direct_command_target() {
+        let target = python_command_target(Some("python -m pkg.cli"))
+            .expect("python command target");
+        match target {
+            SpawnTarget::Command { command } => assert_eq!(command, "python -m pkg.cli"),
+            _ => panic!("python must spawn its command directly, not through npm"),
+        }
+        assert!(python_command_target(None).is_err());
+        assert!(python_command_target(Some("   ")).is_err());
+    }
+
+    #[test]
+    fn command_targets_gate_the_default_port_by_the_resolved_script_kind() {
+        let dir = std::env::temp_dir().join(format!(
+            "orbitry-command-ports-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("pyproject.toml"), "[project]\nname = \"x\"\n").unwrap();
+
+        let cli = DetectedScript {
+            name: "cli".into(),
+            command: "python cli.py".into(),
+            kind: crate::config::ScriptKind::Other,
+            scope: crate::config::ScriptScope::Shared,
+            cwd: None,
+            source: ScriptSource::Python,
+            source_name: None,
+            label: None,
+            ahk_version: None,
+            blocked_reason: None,
+            autostart_eligible: false,
+        };
+        let target = SpawnTarget::Command {
+            command: "python cli.py".into(),
+        };
+        assert!(
+            expected_ports_for_target(
+                &dir,
+                "cli",
+                ScriptSource::Python,
+                std::slice::from_ref(&cli),
+                &target,
+            )
+            .is_empty(),
+            "a Python Other script gets no default port at start"
+        );
+
+        let dev = DetectedScript {
+            name: "app".into(),
+            command: "python app.py".into(),
+            kind: crate::config::ScriptKind::Dev,
+            ..cli.clone()
+        };
+        let target = SpawnTarget::Command {
+            command: "python app.py".into(),
+        };
+        assert_eq!(
+            expected_ports_for_target(
+                &dir,
+                "app",
+                ScriptSource::Python,
+                std::slice::from_ref(&dev),
+                &target,
+            )
+            .iter()
+            .map(|port| port.port)
+            .collect::<Vec<_>>(),
+            vec![8000],
+            "a Python dev keeps its framework default"
+        );
+
+        let flagged = DetectedScript {
+            name: "cli".into(),
+            command: "python cli.py --port 9001".into(),
+            ..cli
+        };
+        let target = SpawnTarget::Command {
+            command: "python cli.py --port 9001".into(),
+        };
+        assert_eq!(
+            expected_ports_for_target(
+                &dir,
+                "cli",
+                ScriptSource::Python,
+                std::slice::from_ref(&flagged),
+                &target,
+            )
+            .iter()
+            .map(|port| port.port)
+            .collect::<Vec<_>>(),
+            vec![9001],
+            "an explicit --port is still expected"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn running(script: &str, source: ScriptSource) -> Run {
+        Run {
+            id: format!("{source:?}-{script}"),
+            part_id: "/tmp/app".into(),
+            part_name: "app".into(),
+            part_path: "/tmp/app".into(),
+            script: script.into(),
+            command: "cmd".into(),
+            source: Some(source),
+            cwd: "/tmp/app".into(),
+            pid: Some(1),
+            process_start: None,
+            log_path: None,
+            status: RunStatus::Running,
+            exit_code: None,
+            stop_requested: false,
+            started_at: 0,
+            ended_at: None,
+            ports: Vec::new(),
+            expected_ports: Vec::new(),
+            health: HealthInfo::unknown(),
+            warnings: Vec::new(),
+            log_ports: Vec::new(),
+        }
+    }
+
+    fn live_run(id: &str, source: Option<ScriptSource>, started_at: i64) -> Run {
+        Run {
+            id: id.into(),
+            source,
+            started_at,
+            ..running("dev", ScriptSource::Package)
+        }
+    }
+
+    #[test]
+    fn running_id_fallback_is_deterministic() {
+        // Deliberately not in map or start order: the legacy (source-less) run
+        // must win over both sourced runs, even a newer one.
+        let runs = [
+            live_run("node", Some(ScriptSource::Package), 1),
+            live_run("legacy-new", None, 9),
+            live_run("python", Some(ScriptSource::Python), 5),
+            live_run("legacy-old", None, 3),
+        ];
+        assert_eq!(
+            pick_running_id(runs.iter(), "/tmp/app", "dev", None).as_deref(),
+            Some("legacy-old"),
+            "a source-less caller picks the oldest source-less legacy run"
+        );
+        assert_eq!(
+            pick_running_id(runs.iter(), "/tmp/app", "dev", Some(ScriptSource::Python)).as_deref(),
+            Some("python"),
+            "a known source still prefers the exact source"
+        );
+        assert_eq!(
+            pick_running_id(runs.iter(), "/tmp/app", "dev", Some(ScriptSource::Ahk)).as_deref(),
+            Some("legacy-old"),
+            "a known source falls back to the oldest legacy run when it is missing"
+        );
+
+        let sourced = [
+            live_run("newer", Some(ScriptSource::Python), 9),
+            live_run("older", Some(ScriptSource::Package), 1),
+        ];
+        assert_eq!(
+            pick_running_id(sourced.iter(), "/tmp/app", "dev", None).as_deref(),
+            Some("older"),
+            "without a legacy run the oldest started_at wins"
+        );
+
+        let tied = [
+            live_run("b", Some(ScriptSource::Package), 4),
+            live_run("a", Some(ScriptSource::Python), 4),
+        ];
+        assert_eq!(
+            pick_running_id(tied.iter(), "/tmp/app", "dev", None).as_deref(),
+            Some("a"),
+            "equal started_at ties break by id"
+        );
+    }
+
+    #[test]
+    fn live_target_requires_an_exact_source_when_known() {
+        let node = running("dev", ScriptSource::Package);
+        assert!(is_live_target(&node, "/tmp/app", "dev", Some(ScriptSource::Package)));
+        assert!(
+            !is_live_target(&node, "/tmp/app", "dev", Some(ScriptSource::Python)),
+            "a Python dev request must not match the running Node dev"
+        );
+        assert!(
+            is_live_target(&node, "/tmp/app", "dev", None),
+            "source-less callers keep part+name matching"
+        );
+        let stopped = Run {
+            status: RunStatus::Exited,
+            ..node
+        };
+        assert!(!is_live_target(&stopped, "/tmp/app", "dev", Some(ScriptSource::Package)));
+    }
+
+    #[test]
+    fn legacy_run_without_a_source_matches_by_name_only() {
+        let legacy = Run {
+            source: None,
+            ..running("dev", ScriptSource::Package)
+        };
+        assert!(
+            is_live_target(&legacy, "/tmp/app", "dev", Some(ScriptSource::Python)),
+            "a run persisted before sources existed still matches by part+name"
+        );
+        assert!(is_live_target(&legacy, "/tmp/app", "dev", None));
+
+        // Two known sources must never cross-match, even through the
+        // source-less legacy helper.
+        let node = running("dev", ScriptSource::Package);
+        let python = running("dev", ScriptSource::Python);
+        assert!(!sources_compatible(node.source, python.source));
+        assert!(sources_compatible(node.source, node.source));
+        assert!(sources_compatible(legacy.source, python.source));
     }
 }

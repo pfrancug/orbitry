@@ -13,6 +13,7 @@ use serde::{Deserialize, Serialize};
 use crate::error::{CoreError, CoreResult};
 use crate::health::HealthInfo;
 use crate::ports::{localhost_url, merge_ports, preferred_port_name, PortInfo, PortSource};
+use crate::scripts::ScriptSource;
 use crate::warnings::Warning;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -32,6 +33,14 @@ pub struct Run {
     pub part_path: String,
     pub script: String,
     pub command: String,
+    /// Plugin that produced the script. New runs always serialize it
+    /// (including `package`) so dashboard consumers can require an exact
+    /// source match. A registry written before plugin sources existed has no
+    /// field: that loads as `None` (legacy unknown), which matches by
+    /// part+script alone — never as `Package`, and never as "any source" when
+    /// both sides are known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<ScriptSource>,
     pub cwd: String,
     pub pid: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -201,7 +210,7 @@ pub fn ahk_command(exe: &Path, script: &Path, cwd: &Path) -> tokio::process::Com
 /// Canonicalize an existing file; `None` when missing or not a file.
 /// Windows canonical paths carry a verbatim prefix that `cmd /C`
 /// rejects, so it is stripped; the result stays absolute and canonical.
-fn canonical_file(path: &Path) -> Option<PathBuf> {
+pub(crate) fn canonical_file(path: &Path) -> Option<PathBuf> {
     let found = fs::canonicalize(path).ok()?;
     found.is_file().then(|| strip_verbatim_prefix(found))
 }
@@ -388,6 +397,170 @@ pub fn install_command(pm: &str, cwd: &Path) -> tokio::process::Command {
     pm_command(pm, &["install"], cwd)
 }
 
+/// One parsed plugin command: leading `KEY=VALUE` env assignments, the
+/// program, and its arguments. Quoting is removed so the program and arguments
+/// can be spawned directly without a shell.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ParsedCommand {
+    pub env: Vec<(String, String)>,
+    pub program: String,
+    pub args: Vec<String>,
+}
+
+/// Split a command line into tokens, keeping quoted spaces together and
+/// allowing `\"` / `\\` escapes inside double quotes. The plugin emits simple
+/// interpreter lines, so no shell expansion or operators are interpreted.
+pub fn split_command_line(command: &str) -> Vec<String> {
+    let mut tokens = Vec::new();
+    let mut current = String::new();
+    let mut quote: Option<char> = None;
+    let mut chars = command.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if let Some(q) = quote {
+            if q == '"' && ch == '\\' {
+                if matches!(chars.peek(), Some(&'"') | Some(&'\\')) {
+                    current.push(chars.next().unwrap_or_default());
+                    continue;
+                }
+            }
+            if ch == q {
+                quote = None;
+            } else {
+                current.push(ch);
+            }
+            continue;
+        }
+        if ch == '"' || ch == '\'' {
+            quote = Some(ch);
+            continue;
+        }
+        if ch.is_whitespace() {
+            if !current.is_empty() {
+                tokens.push(std::mem::take(&mut current));
+            }
+            continue;
+        }
+        current.push(ch);
+    }
+    if !current.is_empty() {
+        tokens.push(current);
+    }
+    tokens
+}
+
+fn is_env_assignment(key: &str) -> bool {
+    // An empty value is still an assignment (`PORT= python app.py`): treating
+    // it as the program would spawn `PORT=` instead of the interpreter.
+    !key.is_empty()
+        && !key.starts_with('-')
+        && key
+            .chars()
+            .next()
+            .is_some_and(|ch| ch.is_ascii_alphabetic() || ch == '_')
+        && key.chars().all(|ch| ch.is_ascii_alphanumeric() || ch == '_')
+}
+
+/// Parse a command line into env assignments, program and arguments. `None`
+/// when there is no program to run.
+pub fn parse_command_line(command: &str) -> Option<ParsedCommand> {
+    let mut env = Vec::new();
+    let mut program = None;
+    let mut args = Vec::new();
+    for token in split_command_line(command) {
+        if program.is_none() {
+            if let Some((key, value)) = token.split_once('=') {
+                if is_env_assignment(key) {
+                    env.push((key.to_string(), value.to_string()));
+                    continue;
+                }
+            }
+            program = Some(token);
+            continue;
+        }
+        args.push(token);
+    }
+    Some(ParsedCommand {
+        env,
+        program: program?,
+        args,
+    })
+}
+
+/// True for Windows `.bat` / `.cmd` shims, which cannot be spawned directly
+/// with argv: they need `cmd.exe /C` (same handling as the runtime probes and
+/// the package-manager runner). Never true off Windows.
+pub(crate) fn is_batch_shim(program: &Path) -> bool {
+    cfg!(windows)
+        && program
+            .extension()
+            .and_then(|ext| ext.to_str())
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("bat") || ext.eq_ignore_ascii_case("cmd"))
+}
+
+/// Program path for one parsed plugin command. An absolute program that exists
+/// is spawned as-is (it is already pinned to one file; canonicalizing would
+/// resolve a POSIX venv's `bin/python` symlink to the base interpreter). Every
+/// other case resolves through `PATH` to a canonical absolute path before
+/// `cwd` is set, so the project directory can never shadow the tool; an
+/// unresolvable name becomes a bogus absolute system path.
+fn command_program(name: &str) -> PathBuf {
+    let path = Path::new(name);
+    if path.is_absolute() && path.is_file() {
+        return path.to_path_buf();
+    }
+    resolve_tool(name).unwrap_or_else(|| bogus_tool_path(name))
+}
+
+/// Spawn a plugin-produced command directly (argv, no shell) in `cwd`, without
+/// opening a new console window. Bare program names resolve to an absolute
+/// canonical `PATH` path before `cwd` is set, so a planted executable in the
+/// project directory can never shadow the interpreter. An absolute program
+/// that exists is spawned as-is: it is already pinned to one file, and
+/// canonicalizing it would follow a POSIX virtualenv's `bin/python` symlink to
+/// the base interpreter, losing the venv and its dependencies. When the
+/// program cannot be resolved, the spawn uses a bogus absolute system path and
+/// fails instead of falling back to a bare name. Windows batch shims go
+/// through `cmd.exe /C`, the only way a `.cmd`/`.bat` program can run.
+pub fn command_command(command: &str, cwd: &Path) -> tokio::process::Command {
+    let parsed = parse_command_line(command);
+    let program = parsed
+        .as_ref()
+        .map(|parsed| command_program(&parsed.program))
+        .unwrap_or_else(|| bogus_tool_path("missing-command"));
+    let mut cmd = if is_batch_shim(&program) {
+        let mut shim = tokio::process::Command::new(cmd_exe_path());
+        shim.arg("/C").arg(&program);
+        shim
+    } else {
+        tokio::process::Command::new(program)
+    };
+    #[cfg(windows)]
+    {
+        cmd.creation_flags(crate::logpump::detach_creation_flags());
+    }
+    #[cfg(unix)]
+    {
+        crate::logpump::apply_detach_flags_tokio(&mut cmd);
+    }
+    if let Some(parsed) = parsed {
+        for (key, value) in parsed.env {
+            cmd.env(key, value);
+        }
+        for arg in parsed.args {
+            cmd.arg(arg);
+        }
+    }
+    cmd.current_dir(cwd)
+        .stdin(Stdio::null())
+        .kill_on_drop(false);
+    cmd
+}
+
+/// Display label for a directly spawned command: the detected command as-is.
+pub fn command_label(command: &str) -> String {
+    command.trim().to_string()
+}
+
 /// Prepend ancestor `node_modules/.bin` folders so hoisted workspace binaries resolve.
 fn path_with_node_bins(start: &Path) -> std::ffi::OsString {
     let mut bins = Vec::new();
@@ -506,6 +679,7 @@ mod tests {
             part_path: "/tmp/part".into(),
             script: "dev".into(),
             command: "npm run dev".into(),
+            source: Some(ScriptSource::Package),
             cwd: "/tmp/part".into(),
             pid: Some(1),
             process_start: None,
@@ -570,5 +744,115 @@ mod tests {
             .map(|port| (port.port, port.name.as_deref()))
             .collect();
         assert_eq!(names, vec![(3190, Some("backend")), (5190, Some("frontend"))]);
+    }
+
+    #[test]
+    fn run_source_is_always_serialized_for_exact_matching() {
+        let value = serde_json::to_value(run_with(Vec::new(), Vec::new())).expect("run serializes");
+        assert_eq!(
+            value["source"], "package",
+            "package runs must carry their source so consumers never see a wildcard"
+        );
+    }
+
+    #[test]
+    fn legacy_persisted_runs_load_with_an_unknown_source() {
+        let legacy: Run = serde_json::from_str(
+            r#"{
+                "id":"run","partId":"part","partName":"part","partPath":"/tmp/part",
+                "script":"dev","command":"npm run dev","cwd":"/tmp/part","pid":1,
+                "status":"running","exitCode":null,"startedAt":0,"endedAt":null,
+                "ports":[],"health":{"status":"unknown","url":null,"checkedAt":null,"ports":[]}
+            }"#,
+        )
+        .expect("a registry written before Run.source loads");
+        assert_eq!(
+            legacy.source, None,
+            "an absent source is legacy unknown, not package"
+        );
+        let value = serde_json::to_value(&legacy).expect("legacy run serializes");
+        assert!(
+            value.get("source").is_none(),
+            "an unknown source stays unknown on the next persist"
+        );
+    }
+
+    #[test]
+    fn only_windows_batch_shims_need_a_shell() {
+        assert_eq!(is_batch_shim(Path::new("tool.cmd")), cfg!(windows));
+        assert_eq!(is_batch_shim(Path::new("tool.BAT")), cfg!(windows));
+        assert!(!is_batch_shim(Path::new("python.exe")));
+        assert!(!is_batch_shim(Path::new("python")));
+    }
+
+    #[test]
+    fn command_lines_split_into_argv_without_a_shell() {
+        assert_eq!(
+            parse_command_line("python -m pkg.cli"),
+            Some(ParsedCommand {
+                env: Vec::new(),
+                program: "python".into(),
+                args: vec!["-m".into(), "pkg.cli".into()],
+            })
+        );
+        assert_eq!(
+            parse_command_line("python \"server/my app.py\" --port 8790"),
+            Some(ParsedCommand {
+                env: Vec::new(),
+                program: "python".into(),
+                args: vec!["server/my app.py".into(), "--port".into(), "8790".into()],
+            })
+        );
+        assert_eq!(
+            parse_command_line("PORT=8790 python app.py"),
+            Some(ParsedCommand {
+                env: vec![("PORT".into(), "8790".into())],
+                program: "python".into(),
+                args: vec!["app.py".into()],
+            })
+        );
+        // An empty value is an assignment, not the program to run.
+        assert_eq!(
+            parse_command_line("PORT= python app.py"),
+            Some(ParsedCommand {
+                env: vec![("PORT".into(), String::new())],
+                program: "python".into(),
+                args: vec!["app.py".into()],
+            })
+        );
+        assert_eq!(
+            parse_command_line("A= B=1 python app.py").map(|parsed| (parsed.env, parsed.program)),
+            Some((
+                vec![("A".into(), String::new()), ("B".into(), "1".into())],
+                "python".into()
+            ))
+        );
+        // A flag with an `=` value is never an env assignment.
+        assert_eq!(
+            parse_command_line("--port=8790 python app.py").map(|parsed| parsed.program),
+            Some("--port=8790".into())
+        );
+        assert_eq!(parse_command_line("   "), None);
+        assert_eq!(split_command_line("python 'my app.py'"), vec!["python", "my app.py"]);
+    }
+
+    #[test]
+    fn absolute_programs_keep_their_path_without_canonicalizing() {
+        // A project-local interpreter may be a symlink (POSIX venv layout);
+        // its path must reach the spawn untouched.
+        let dir = std::env::temp_dir().join(format!(
+            "orbitry-command-program-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let program = dir.join("python");
+        std::fs::write(&program, b"").unwrap();
+        assert_eq!(
+            command_program(&program.to_string_lossy()),
+            program,
+            "an absolute existing program is spawned as-is"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

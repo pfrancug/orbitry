@@ -5,6 +5,10 @@ use super::*;
 pub(crate) struct RunRequest {
     part_id: String,
     script: String,
+    /// Optional plugin source. Older clients omit it; resolution then falls
+    /// back to the first script with that name.
+    #[serde(default)]
+    source: Option<ScriptSource>,
 }
 
 #[derive(Deserialize)]
@@ -18,6 +22,9 @@ pub(crate) struct StopRequest {
     part_id: Option<String>,
     #[serde(default)]
     script: Option<String>,
+    /// Optional plugin source used with `script` to disambiguate a shared name.
+    #[serde(default)]
+    source: Option<ScriptSource>,
 }
 
 pub(crate) async fn post_run(
@@ -43,14 +50,10 @@ pub(crate) async fn post_run(
         .flat_map(|group| group.parts.iter())
         .find(|item| item.id == body.part_id || item.path == body.part_id)
         .ok_or((StatusCode::NOT_FOUND, "part not found".into()))?;
-    let script = part
-        .scripts
-        .iter()
-        .find(|script| script.name == body.script)
-        .ok_or((
-            StatusCode::NOT_FOUND,
-            format!("script '{}' not found on this part", body.script),
-        ))?;
+    let script = find_script_by_name(&part.scripts, &body.script, body.source).ok_or((
+        StatusCode::NOT_FOUND,
+        format!("script '{}' not found on this part", body.script),
+    ))?;
     match state
         .manager
         .start(
@@ -60,6 +63,7 @@ pub(crate) async fn post_run(
             body.script.clone(),
             script.cwd.clone(),
             script.source,
+            &part.scripts,
             Some(script.command.clone()),
         )
         .await
@@ -138,7 +142,7 @@ pub(crate) async fn post_stop(
         // Same discovery model as stop_all: ask the manager for the live run.
         state
             .manager
-            .running_id_for(part_id, script)
+            .running_id_for(part_id, script, body.source)
             .await
             .ok_or((StatusCode::NOT_FOUND, "run not found".into()))?
     };

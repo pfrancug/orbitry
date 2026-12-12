@@ -50,7 +50,7 @@ export type AhkStatus = {
 };
 export type HealthStatus = "unknown" | "ok" | "fail" | "skipped";
 
-export type ScriptSource = "package" | "workspace" | "ahk";
+export type ScriptSource = "package" | "workspace" | "ahk" | "python";
 
 export type DetectedScript = {
   name: string;
@@ -289,6 +289,8 @@ export type AppConfig = {
 export type AutostartAppEntry = {
   partId: string;
   script: string;
+  /** Optional plugin source for names shared by different plugins. */
+  source?: ScriptSource;
 };
 
 export type AppAutostartOutcome = "started" | "skipped" | "blocked" | "failed";
@@ -300,6 +302,8 @@ export type AppAutostartEvent = {
   script?: string | null;
   outcome: AppAutostartOutcome;
   reason?: string | null;
+  /** Stable code for a known reason; the UI maps it to localized text. */
+  reasonCode?: string | null;
   port?: number | null;
   process?: string | null;
 };
@@ -323,6 +327,13 @@ export type Run = {
   partPath: string;
   script: string;
   command: string;
+  /**
+   * Plugin that produced the script. Newer servers always send it (including
+   * `package`); an absent value means legacy unknown — a run persisted before
+   * plugin sources existed — and matches by part+script alone. When both
+   * sides are known the match must be exact.
+   */
+  source?: ScriptSource;
   cwd: string;
   pid: number | null;
   processStart?: number | null;
@@ -356,6 +367,8 @@ export type ScanChange = {
   part?: string | null;
   partId?: string | null;
   script?: string | null;
+  /** Present on newer payloads so shared script names resolve by source. */
+  source?: ScriptSource;
   detail?: string | null;
 };
 

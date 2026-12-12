@@ -30,7 +30,7 @@
     stopAll,
     stopScript,
   } from "$lib/runs.svelte";
-  import type { Run } from "$lib/types";
+  import type { Run, ScriptSource } from "$lib/types";
   import Icon from "$lib/components/Icon.svelte";
   import PortChips from "$lib/components/PortChips.svelte";
   import ProblemsKpi from "$lib/components/ProblemsKpi.svelte";
@@ -73,8 +73,8 @@
     recent = clearAllRecent();
   }
 
-  function removeRecentItem(partId: string, script: string) {
-    recent = removeRecent(partId, script);
+  function removeRecentItem(partId: string, script: string, source?: ScriptSource | null) {
+    recent = removeRecent(partId, script, source);
   }
 
   function processCount(n: number): string {
@@ -93,7 +93,7 @@
   }
 
   function inspect(run: Run) {
-    togglePart(run.partId, run.script);
+    togglePart(run.partId, run.script, run.source ?? null);
   }
 
   async function onStopAll() {
@@ -213,7 +213,7 @@
           {#each running as run (run.id)}
             {@const part = findPart(run.partId, dash.groups) ?? null}
             {@const ports = displayRunPorts(run, part)}
-            {@const pending = isPending(run.partId, run.script)}
+            {@const pending = isPending(run.partId, run.script, run.source)}
             {@const warnings = warningsForRun(run, allWarnings)}
             <tr class:selected={runState.selectedId === run.id && runState.panelOpen}>
               <td class="muted">{groupNameFor(run.partId, dash.groups) || "—"}</td>
@@ -223,7 +223,11 @@
                 </button>
                 <WarningBadge {warnings} />
               </td>
-              <td><span class="badge quiet">{run.script}</span></td>
+              <td>
+                <span class="badge quiet">
+                  {run.script}{#if run.source === "python"} · {t("script.python")}{/if}
+                </span>
+              </td>
               <td>
                 <span class="health-cell health-{run.health?.status ?? 'unknown'}">
                   <span class="status-dot" class:on={run.health?.status === "ok"} class:fail={run.health?.status === "fail"}></span>
@@ -249,16 +253,16 @@
                 >
                   <Icon name="logs" />
                 </button>
-                <span title={startBlockReason(run.partId, run.script) ?? t("overview.restart")}>
+                <span title={startBlockReason(run.partId, run.script, undefined, run.source) ?? t("overview.restart")}>
                   <button
                     class="icon-btn ghost"
                     type="button"
-                    title={startBlockReason(run.partId, run.script) ?? t("overview.restart")}
+                    title={startBlockReason(run.partId, run.script, undefined, run.source) ?? t("overview.restart")}
                     aria-label={t("overview.restart")}
-                    disabled={pending || Boolean(startBlockReason(run.partId, run.script))}
+                    disabled={pending || Boolean(startBlockReason(run.partId, run.script, undefined, run.source))}
                     onclick={(event) => {
                       event.stopPropagation();
-                      restartScript(run.partId, run.script, dash.groups);
+                      restartScript(run.partId, run.script, dash.groups, run.source);
                     }}
                   >
                     <Icon name="restart" />
@@ -272,7 +276,7 @@
                   disabled={pending}
                   onclick={(event) => {
                     event.stopPropagation();
-                    stopScript(run.partId, run.script);
+                    stopScript(run.partId, run.script, run.source);
                   }}
                 >
                   <Icon name="stop" />

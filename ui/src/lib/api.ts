@@ -1,4 +1,4 @@
-import type { AppConfig, AppWarning, MetricsSnapshot, ModelsInventory, PortOverride, ProjectsResponse, Run, ScriptPattern, ToolsInfo, UpdateResponse, VersionInfo } from "./types";
+import type { AppConfig, AppWarning, MetricsSnapshot, ModelsInventory, PortOverride, ProjectsResponse, Run, ScriptPattern, ScriptSource, ToolsInfo, UpdateResponse, VersionInfo } from "./types";
 
 async function request<T>(input: string, init?: RequestInit): Promise<T> {
   const response = await fetch(input, {
@@ -129,10 +129,10 @@ export function fetchRuns(): Promise<{
   return request("/api/runs");
 }
 
-export function startRun(partId: string, script: string): Promise<Run> {
+export function startRun(partId: string, script: string, source?: ScriptSource | null): Promise<Run> {
   return request("/api/run", {
     method: "POST",
-    body: JSON.stringify({ partId, script }),
+    body: JSON.stringify({ partId, script, ...(source ? { source } : {}) }),
   });
 }
 
@@ -145,12 +145,13 @@ export function startInstall(partId: string): Promise<Run> {
 
 export function stopRun(
   runId: string | null | undefined,
-  opts?: { partId?: string; script?: string },
+  opts?: { partId?: string; script?: string; source?: ScriptSource | null },
 ): Promise<Run> {
-  const body: { runId?: string; partId?: string; script?: string } = {};
+  const body: { runId?: string; partId?: string; script?: string; source?: ScriptSource } = {};
   if (runId) body.runId = runId;
   if (opts?.partId) body.partId = opts.partId;
   if (opts?.script) body.script = opts.script;
+  if (opts?.source) body.source = opts.source;
   return request("/api/stop", {
     method: "POST",
     body: JSON.stringify(body),

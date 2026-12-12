@@ -10,6 +10,8 @@ pub enum SpawnKind {
 pub enum SpawnTarget {
     Npm,
     Ahk { exe: PathBuf, script: PathBuf },
+    /// Plugin-produced command line spawned directly as argv (no shell).
+    Command { command: String },
 }
 
 pub fn make_app_command(
@@ -22,6 +24,7 @@ pub fn make_app_command(
     match (kind, target) {
         (SpawnKind::Install, _) => install_command(pm, cwd),
         (SpawnKind::Script, SpawnTarget::Ahk { exe, script }) => ahk_command(exe, script, cwd),
+        (SpawnKind::Script, SpawnTarget::Command { command }) => command_command(command, cwd),
         (SpawnKind::Script, SpawnTarget::Npm) => script_command(pm, script, cwd),
     }
 }
@@ -96,6 +99,9 @@ pub fn spawn_detached_app(
                 (SpawnKind::Install, _) => format!("{pm} install"),
                 (SpawnKind::Script, SpawnTarget::Ahk { exe, script }) => {
                     ahk_command_label(exe, script)
+                }
+                (SpawnKind::Script, SpawnTarget::Command { command }) => {
+                    command.trim().to_string()
                 }
                 (SpawnKind::Script, SpawnTarget::Npm) => format!("{pm} run {script}"),
             };

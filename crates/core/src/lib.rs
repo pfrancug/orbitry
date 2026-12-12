@@ -81,7 +81,7 @@ pub use scan_cache::{
     config_fingerprint, diff_groups, load_scan_cache, now_ms, save_scan_cache, scan_cache_path,
     ScanCache, ScanChange, ScanChangeKind, ScanDiff, ScanState, ScanStatus, SCANNER_VERSION,
 };
-pub use scripts::{DetectedScript, ScriptSource};
+pub use scripts::{find_script_by_name, DetectedScript, ScriptSource};
 pub use warnings::{
     attach_run_warnings, evaluate_warnings, Warning, WarningSeverity,
 };

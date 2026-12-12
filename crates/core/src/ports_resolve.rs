@@ -261,10 +261,40 @@ fn follow_package_runner(dir: &Path, command: &str) -> Option<(PathBuf, String, 
     }
 
     let mut workspace: Option<String> = None;
+    // `npm --prefix <dir> run <script>` runs the script from that directory,
+    // so its `package.json` is the real target (same as a workspace package).
+    let mut prefix: Option<PathBuf> = None;
     let mut script: Option<String> = None;
     let mut i = 1;
     while i < args.len() {
         let arg = &args[i];
+        // `--` ends the package manager's own option parsing: everything after
+        // it belongs to the script. `npm run dev -- --prefix web` must not
+        // attribute `web/` to the parent script.
+        if arg == "--" {
+            let rest = &args[i + 1..];
+            if script.is_none() {
+                if let Some(at) = rest.iter().position(|item| item == "run") {
+                    script = rest.get(at + 1).filter(|s| !s.starts_with('-')).cloned();
+                } else {
+                    script = rest.iter().find(|item| !item.starts_with('-')).cloned();
+                }
+            }
+            break;
+        }
+        if matches!(arg.as_str(), "--prefix" | "--dir") {
+            prefix = args.get(i + 1).map(PathBuf::from);
+            i += 2;
+            continue;
+        }
+        if let Some(value) = arg
+            .strip_prefix("--prefix=")
+            .or_else(|| arg.strip_prefix("--dir="))
+        {
+            prefix = Some(PathBuf::from(value));
+            i += 1;
+            continue;
+        }
         if matches!(arg.as_str(), "-w" | "--workspace" | "--filter" | "-F") {
             workspace = args.get(i + 1).cloned();
             i += 2;
@@ -303,7 +333,17 @@ fn follow_package_runner(dir: &Path, command: &str) -> Option<(PathBuf, String, 
     }
 
     let script = script?;
-    let (pkg_dir, label) = if let Some(workspace) = workspace {
+    let (pkg_dir, label) = if let Some(prefix) = prefix {
+        let path = if prefix.is_absolute() {
+            prefix
+        } else {
+            dir.join(prefix)
+        };
+        let label = path
+            .file_name()
+            .map(|name| name.to_string_lossy().to_string());
+        (path, label)
+    } else if let Some(workspace) = workspace {
         let packages = workspace_packages(workspace_root(dir));
         let found = packages.into_iter().find(|(name, path)| {
             name == &workspace
@@ -498,4 +538,28 @@ pub fn split_shell_args(command: &str) -> Vec<String> {
         args.push(current);
     }
     args
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn package_runner_flags_stop_at_the_separator() {
+        let dir = Path::new("/tmp/app");
+        assert_eq!(
+            follow_package_runner(dir, "npm run dev -- --prefix web"),
+            Some((dir.to_path_buf(), "dev".to_string(), None)),
+            "flags after `--` belong to the script, not the package manager"
+        );
+        assert_eq!(
+            follow_package_runner(dir, "npm --prefix web run dev"),
+            Some((dir.join("web"), "dev".to_string(), Some("web".to_string())))
+        );
+        assert_eq!(
+            follow_package_runner(dir, "npm run -- dev"),
+            Some((dir.to_path_buf(), "dev".to_string(), None)),
+            "`npm run -- dev` still resolves the script after the separator"
+        );
+    }
 }

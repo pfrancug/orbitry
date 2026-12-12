@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- The Python plugin detects runnable scripts from the project itself: entry points declared in `pyproject.toml` (PEP 621, Poetry, setuptools console scripts) and conventional entry files such as `app.py`, `main.py`, `server/app.py` or `manage.py` are added to the project's script list. Its scripts appear next to scripts from other plugins without being merged or deduplicated, names stay unique within the Python list, and commands use the project's own virtualenv interpreter (`.venv`, `venv`, `virtualenv` or `env`, Windows or POSIX layout) when one exists, otherwise the interpreter found on the machine. A project with no interpreter at all shows its Python scripts as blocked with the reason instead of offering an unrunnable command. Starting a detected Python script runs that exact interpreter command in the project folder instead of a package-manager script, also when it is started from app autostart, and a same-name script from another plugin is always treated as a different script.
+
 ## [0.18.5] - 2026-12-10
 
 ### Fixed

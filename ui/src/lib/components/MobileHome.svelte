@@ -96,7 +96,9 @@
           <li class="mobile-card">
             <div class="mobile-card-main">
               <strong>{runLabel(run.partId, run.partName)}</strong>
-              <span class="badge quiet">{run.script}</span>
+              <span class="badge quiet">
+                {run.script}{#if run.source === "python"} · {t("script.python")}{/if}
+              </span>
               <div class="mobile-ports">
                 <PortChips {ports} health={run.health} {part} script={run.script} />
               </div>
@@ -104,8 +106,8 @@
             <button
               class="btn danger"
               type="button"
-              disabled={isPending(run.partId, run.script)}
-              onclick={() => stopScript(run.partId, run.script)}
+              disabled={isPending(run.partId, run.script, run.source)}
+              onclick={() => stopScript(run.partId, run.script, run.source)}
             >
               {t("overview.stop")}
             </button>
@@ -121,19 +123,22 @@
       <p class="mobile-empty">{t("mobile.noneRecent")}</p>
     {:else}
       <ul class="mobile-list">
-        {#each recentAvailable as item (`${item.partId}::${item.script}::${item.at}`)}
+        {#each recentAvailable as item (`${item.partId}::${item.source ?? ""}::${item.script}::${item.at}`)}
+          {@const source = item.source}
           <li class="mobile-card">
             <div class="mobile-card-main">
               <strong>{runLabel(item.partId, item.partName)}</strong>
-              <span class="badge quiet">{item.script}</span>
+              <span class="badge quiet">
+                {item.script}{#if item.source === "python"} · {t("script.python")}{/if}
+              </span>
             </div>
-            <span title={startBlockReason(item.partId, item.script) ?? t("script.start")}>
+            <span title={startBlockReason(item.partId, item.script, undefined, source) ?? t("script.start")}>
               <button
                 class="btn primary"
                 type="button"
-                disabled={isPending(item.partId, item.script) || Boolean(startBlockReason(item.partId, item.script))}
-                title={startBlockReason(item.partId, item.script) ?? t("script.start")}
-                onclick={() => startScript(item.partId, item.script, dash.groups)}
+                disabled={isPending(item.partId, item.script, source) || Boolean(startBlockReason(item.partId, item.script, undefined, source))}
+                title={startBlockReason(item.partId, item.script, undefined, source) ?? t("script.start")}
+                onclick={() => startScript(item.partId, item.script, dash.groups, source)}
               >
                 {t("script.start")}
               </button>

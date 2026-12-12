@@ -114,7 +114,15 @@ pub fn collect_cleanup_state(inner: &Inner) -> (Vec<String>, Vec<FinishedLog>) {
         .filter(|rec| rec.info.status != RunStatus::Running)
         .map(|rec| FinishedLog {
             run_id: rec.info.id.clone(),
-            part_key: format!("{}::{}", rec.info.part_id, rec.info.script),
+            // Include the plugin source: a Python `dev` and a Node `dev` on
+            // the same app are different runs and keep separate retention
+            // buckets.
+            part_key: format!(
+                "{}::{}::{}",
+                rec.info.part_id,
+                rec.info.source.map(|source| source.key()).unwrap_or("legacy"),
+                rec.info.script
+            ),
             ended_at_ms: rec.info.ended_at.unwrap_or(rec.info.started_at),
         })
         .collect();

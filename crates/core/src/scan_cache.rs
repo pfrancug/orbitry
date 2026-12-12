@@ -10,10 +10,14 @@ use crate::databases::DatabaseInfo;
 use crate::error::{CoreError, CoreResult};
 use crate::group::{ProjectPart, RepoGroup};
 use crate::ports::{PortInfo, PortSource};
+use crate::scripts::{DetectedScript, ScriptSource};
 
 /// Bump this when the scan result shape or detection rules change in a way
 /// that would make a previously stored snapshot misleading.
-pub const SCANNER_VERSION: u32 = 12;
+/// 12: monorepo scripts stay on the root app or their workspace package.
+/// 13: the Python plugin appends entry-point/conventional scripts next to
+/// default scripts from other plugins, so 12 snapshots lack them.
+pub const SCANNER_VERSION: u32 = 13;
 
 pub fn scan_cache_path() -> PathBuf {
     config_path().with_file_name("scan-cache.json")
@@ -198,6 +202,10 @@ pub struct ScanChange {
     pub part_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub script: Option<String>,
+    /// Source of the changed script when it is known. Present so a Node and a
+    /// Python script with the same name are never conflated in a scan diff.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<ScriptSource>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub detail: Option<String>,
 }
@@ -294,16 +302,16 @@ fn diff_part(
         match old_part
             .scripts
             .iter()
-            .find(|item| item.name == script.name)
+            .find(|item| item.name == script.name && item.source == script.source)
         {
             None => diff
                 .added
-                .push(script_change(group, new_part, &script.name, None)),
+                .push(script_change(group, new_part, script, None)),
             Some(previous) if previous.command != script.command => {
                 diff.changed.push(script_change(
                     group,
                     new_part,
-                    &script.name,
+                    script,
                     Some(format!(
                         "command changed: {} → {}",
                         previous.command, script.command
@@ -317,10 +325,10 @@ fn diff_part(
         if !new_part
             .scripts
             .iter()
-            .any(|item| item.name == script.name)
+            .any(|item| item.name == script.name && item.source == script.source)
         {
             diff.removed
-                .push(script_change(group, old_part, &script.name, None));
+                .push(script_change(group, old_part, script, None));
         }
     }
 
@@ -427,6 +435,7 @@ fn project_change(group: &RepoGroup, detail: Option<String>) -> ScanChange {
         part: None,
         part_id: None,
         script: None,
+        source: None,
         detail,
     }
 }
@@ -439,6 +448,7 @@ fn part_change(group: &RepoGroup, part: &ProjectPart, detail: Option<String>) ->
         part: Some(part_label(part)),
         part_id: Some(part.id.clone()),
         script: None,
+        source: None,
         detail,
     }
 }
@@ -446,7 +456,7 @@ fn part_change(group: &RepoGroup, part: &ProjectPart, detail: Option<String>) ->
 fn script_change(
     group: &RepoGroup,
     part: &ProjectPart,
-    script: &str,
+    script: &DetectedScript,
     detail: Option<String>,
 ) -> ScanChange {
     ScanChange {
@@ -455,7 +465,8 @@ fn script_change(
         project_id: group.id.clone(),
         part: Some(part_label(part)),
         part_id: Some(part.id.clone()),
-        script: Some(script.to_string()),
+        script: Some(script.name.clone()),
+        source: Some(script.source),
         detail,
     }
 }

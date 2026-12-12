@@ -13,7 +13,7 @@ use crate::databases::{detect_databases_with_inputs, DatabaseInfo, DatabaseInput
 use crate::git::{detect_git, GitInfo};
 use crate::ports::{apply_port_overrides, detect_static_ports, PortInfo};
 use crate::plugins::ahk::{apply_autostart_markers, detect_ahk_scripts};
-use crate::plugins::{dispatch_detectors, plugin_registry, PluginDefinition};
+use crate::plugins::{dispatch_detectors, plugin_registry, DetectorOutcomes, PluginDefinition};
 use crate::scripts::DetectedScript;
 
 const SKIP_DIRS: &[&str] = &[
@@ -452,6 +452,31 @@ fn collect_one(
     Some(counted)
 }
 
+/// Compose a part's script list from the matched plugin detectors, in
+/// registration order: Node scripts first, then AutoHotkey, then Python.
+///
+/// AutoHotkey must run before the Python append on purpose: its detector
+/// skips `.ahk` files whose stem collides with an already-registered script
+/// name, and it must only ever see the names it saw before the Python plugin
+/// existed. Passing Python names there would let a Python `app.py` hide
+/// `app.ahk`. The three lists stay independent otherwise: no cross-plugin
+/// merge, rename or dedupe (names are unique within the Python list only).
+fn compose_scripts(dir: &Path, results: &DetectorOutcomes) -> Vec<DetectedScript> {
+    let mut scripts = results
+        .node
+        .as_ref()
+        .map(|node| node.scripts.clone())
+        .unwrap_or_default();
+    if results.ahk.is_some() {
+        let existing: Vec<String> = scripts.iter().map(|script| script.name.clone()).collect();
+        scripts.extend(detect_ahk_scripts(dir, &existing));
+    }
+    if let Some(python) = &results.python {
+        scripts.extend(python.scripts.iter().cloned());
+    }
+    scripts
+}
+
 fn inspect_project(dir: &Path, parent: Option<String>, config: &Config) -> Option<Project> {
     let path = display_path(&canonical(dir));
     let results = dispatch_detectors(definitions(), dir, config);
@@ -466,7 +491,6 @@ fn inspect_project(dir: &Path, parent: Option<String>, config: &Config) -> Optio
 
     let mut name = folder_name(dir);
     let mut version = None;
-    let mut scripts = Vec::new();
     let mut framework = None;
     // Kind rule (registry-driven, decision site): collect the distinct
     // `projectKind` values declared by the matched detectors, in registry
@@ -496,13 +520,15 @@ fn inspect_project(dir: &Path, parent: Option<String>, config: &Config) -> Optio
             name = pkg_name.clone();
         }
         version = node.version.clone();
-        scripts = node.scripts.clone();
         framework = node.framework.clone();
     }
 
+    // Script composition order (see `compose_scripts`): Node, then
+    // AutoHotkey, then Python. Each plugin's list is its own; nothing is
+    // merged or renamed across plugins.
+    let mut scripts = compose_scripts(dir, &results);
+
     if let Some(ahk) = &results.ahk {
-        let existing: Vec<String> = scripts.iter().map(|script| script.name.clone()).collect();
-        scripts.extend(detect_ahk_scripts(dir, &existing));
         if framework.is_none() {
             framework = ahk.framework.clone();
         }
@@ -554,7 +580,9 @@ fn inspect_project(dir: &Path, parent: Option<String>, config: &Config) -> Optio
         }
     }
 
-    let ports = detect_static_ports(dir, &scripts, None, framework.as_deref());
+    // Part-level ports are a union over every script; without an explicit
+    // source `detect_static_ports` uses each script's own plugin source.
+    let ports = detect_static_ports(dir, &scripts, None, framework.as_deref(), None);
     // Databases stay a core cross-technology service consuming the
     // plugin-produced dependency lists / swift tokens / compose services
     // from the ENABLED detectors above (plus core env/prisma/sqlite
@@ -834,6 +862,168 @@ mod tests {
         let project = by_name(&projects, "mixrs").expect("mixed rust+python project discovered");
         assert_eq!(project.kind, ProjectKind::Mixed, "two distinct registry kinds yield Mixed");
         assert_eq!(project.framework.as_deref(), Some("rust"));
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn python_app_never_hides_ahk_app() {
+        // Composition order matters: AutoHotkey's name-collision check must
+        // only see the scripts registered before the Python append.
+        let root = temp_root("ahk-python-independent");
+        let dir = root.join("both");
+        write(&dir, "app.ahk", "; ahk\n");
+        let python_script = DetectedScript {
+            name: "app".into(),
+            command: "python app.py".into(),
+            kind: crate::config::ScriptKind::Dev,
+            scope: crate::config::ScriptScope::Shared,
+            cwd: None,
+            source: crate::scripts::ScriptSource::Python,
+            source_name: None,
+            label: None,
+            ahk_version: None,
+            blocked_reason: None,
+            autostart_eligible: false,
+        };
+        let results = DetectorOutcomes {
+            python: Some(crate::plugins::python::PythonExtract {
+                scripts: vec![python_script],
+                ..Default::default()
+            }),
+            ahk: Some(crate::plugins::ahk::AhkExtract {
+                framework: Some("autohotkey".into()),
+            }),
+            ..Default::default()
+        };
+        let scripts = compose_scripts(&dir, &results);
+        let names: Vec<(String, crate::scripts::ScriptSource)> = scripts
+            .iter()
+            .map(|script| (script.name.clone(), script.source))
+            .collect();
+        assert!(
+            names.contains(&("app".into(), crate::scripts::ScriptSource::Python)),
+            "python script kept: {names:?}"
+        );
+        assert!(
+            names.contains(&("app".into(), crate::scripts::ScriptSource::Ahk)),
+            "app.ahk must not be hidden by a Python app: {names:?}"
+        );
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn python_scripts_append_without_cross_plugin_dedupe() {
+        let root = temp_root("python-scripts");
+        // A declared entry point plus conventional files: the Python list
+        // is the union of both, with unique file-derived names.
+        let entry = root.join("entryproj");
+        git_marker(&entry);
+        write(
+            &entry,
+            "pyproject.toml",
+            "[project]\nname = \"entryproj\"\nversion = \"0.1.0\"\n[project.scripts]\nmycli = \"pkg.cli:main [extra]\"\nnonstr = 42\n",
+        );
+        write(&entry, "server/app.py", "print('hello')\n");
+        write(&entry, "manage.py", "print('manage')\n");
+        // Fallback-only project with Django: manage.py runs the server.
+        let fallback = root.join("fallbackproj");
+        git_marker(&fallback);
+        write(&fallback, "requirements.txt", "Django==5.0\n");
+        write(&fallback, "app.py", "print('app')\n");
+        write(&fallback, "main.py", "print('main')\n");
+        write(&fallback, "manage.py", "print('manage')\n");
+        // Mixed project: a Node `dev` and a Python `dev` entry point stay
+        // two separate scripts (no cross-source dedupe).
+        let mixed = root.join("mixedproj");
+        git_marker(&mixed);
+        write(
+            &mixed,
+            "package.json",
+            r#"{"name":"mixedproj","scripts":{"dev":"vite"},"dependencies":{"vite":"1"}}"#,
+        );
+        write(
+            &mixed,
+            "pyproject.toml",
+            "[project]\nname = \"mixedpy\"\n[project.scripts]\ndev = \"pkg.cli:main\"\n",
+        );
+
+        let projects = scan(&config_for(&root));
+
+        let entry_p = by_name(&projects, "entryproj").expect("python project discovered");
+        let names: Vec<&str> = entry_p
+            .scripts
+            .iter()
+            .map(|script| script.name.as_str())
+            .collect();
+        assert_eq!(
+            names,
+            ["mycli", "server/app", "manage"],
+            "entry point + fallback files, unique names: {entry_p:?}"
+        );
+        let cli = &entry_p.scripts[0];
+        assert!(
+            cli.command.ends_with(" -m pkg.cli"),
+            "entry point runs its module: {}",
+            cli.command
+        );
+        assert_eq!(cli.source, crate::ScriptSource::Python);
+        let manage = entry_p
+            .scripts
+            .iter()
+            .find(|script| script.name == "manage")
+            .expect("manage.py listed");
+        assert_eq!(
+            manage.kind,
+            crate::ScriptKind::Other,
+            "no Django: plain manage.py is not a run action"
+        );
+        assert!(!manage.is_autostart_eligible());
+
+        let fallback_p = by_name(&projects, "fallbackproj").expect("fallback project discovered");
+        let names: Vec<&str> = fallback_p
+            .scripts
+            .iter()
+            .map(|script| script.name.as_str())
+            .collect();
+        assert_eq!(
+            names,
+            ["app", "main", "manage"],
+            "unique file-derived names: {fallback_p:?}"
+        );
+        let manage = fallback_p
+            .scripts
+            .iter()
+            .find(|script| script.name == "manage")
+            .expect("manage.py listed");
+        assert!(
+            manage.command.ends_with("manage.py runserver"),
+            "Django manage.py runs the server: {}",
+            manage.command
+        );
+        assert_eq!(manage.kind, crate::ScriptKind::Dev);
+
+        let mixed_p = by_name(&projects, "mixedproj").expect("mixed project discovered");
+        let devs: Vec<&crate::scripts::DetectedScript> = mixed_p
+            .scripts
+            .iter()
+            .filter(|script| script.name == "dev")
+            .collect();
+        assert_eq!(
+            devs.len(),
+            2,
+            "node and python dev scripts are both kept: {mixed_p:?}"
+        );
+        assert!(
+            devs.iter().any(|script| script.command == "vite"),
+            "node script kept: {:?}",
+            mixed_p.scripts
+        );
+        assert!(
+            devs.iter()
+                .any(|script| script.command.ends_with(" -m pkg.cli")),
+            "python script kept: {:?}",
+            mixed_p.scripts
+        );
         let _ = fs::remove_dir_all(&root);
     }
 

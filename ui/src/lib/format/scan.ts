@@ -10,7 +10,12 @@ export function normalizeScanDiff(diff?: Partial<ScanDiff> | null): ScanDiff {
 }
 
 export function changeLabel(item: ScanChange): string {
-  if (item.kind === "script") return `${item.part ?? item.project} · ${item.script}`;
+  if (item.kind === "script") {
+    const label = `${item.part ?? item.project} · ${item.script}`;
+    // Same source label recent/running rows use, so added/removed notices
+    // distinguish a Node `dev` from a Python `dev`.
+    return item.source === "python" ? `${label} · ${t("script.python")}` : label;
+  }
   if (item.kind === "part") return item.part ? `${item.project} / ${item.part}` : item.project;
   return item.project;
 }

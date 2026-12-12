@@ -57,6 +57,7 @@ export {
   appAutostartEnabled,
   appAutostartEntries,
   appAutostartScript,
+  appAutostartSource,
   appAutostartTitle,
   applyAppAutostartReport,
   dismissAppAutostartToast,

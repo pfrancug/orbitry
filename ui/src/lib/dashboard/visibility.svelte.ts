@@ -3,7 +3,7 @@ import { pathsEqual } from "../format/paths";
 import { normalizeScanDiff } from "../format/scan";
 import { t } from "../i18n.svelte";
 import { dash } from "./state.svelte";
-import type { AppWarning, ComposeProject, RepoGroup, ScanChange, ScanDiff } from "../types";
+import type { AppWarning, ComposeProject, RepoGroup, ScanChange, ScanDiff, ScriptSource } from "../types";
 
 export function isDiffEmpty(diff: { added?: ScanChange[]; removed?: ScanChange[]; changed?: ScanChange[] } | null | undefined): boolean {
   const normalized = normalizeScanDiff(diff);
@@ -71,11 +71,21 @@ export function startsLocked(): boolean {
   return dash.scan?.state !== "fresh";
 }
 
-export function isRemovedEntry(partId?: string, script?: string, projectId?: string): boolean {
+export function isRemovedEntry(
+  partId?: string,
+  script?: string,
+  projectId?: string,
+  source?: ScriptSource | null,
+): boolean {
   if (!changesVisible()) return false;
   return (dash.scan?.diff?.removed ?? []).some((item) => {
     if (projectId && item.kind === "project" && item.projectId === projectId && !item.partId) return true;
-    if (partId && item.partId === partId && (!item.script || item.script === script || !script)) {
+    if (
+      partId &&
+      item.partId === partId &&
+      (!item.script || item.script === script || !script) &&
+      (source == null || item.source == null || item.source === source)
+    ) {
       if (item.kind === "script" && script) return item.script === script;
       if (item.kind !== "script") return true;
     }
@@ -83,12 +93,37 @@ export function isRemovedEntry(partId?: string, script?: string, projectId?: str
   });
 }
 
-export function startBlockReason(partId?: string, script?: string): string | null {
+/**
+ * Stable blocked-reason codes emitted by plugins, mapped to localized text.
+ * A raw reason (for example an AutoHotkey install message) is shown as-is.
+ */
+const BLOCKED_REASON_KEYS: Record<string, string> = {
+  "python-missing": "script.pythonMissing",
+};
+
+/** Localized text for a script's `blockedReason`, or `null` when not blocked. */
+export function blockedReasonText(reason: string | null | undefined): string | null {
+  const value = reason?.trim();
+  if (!value) return null;
+  const key = BLOCKED_REASON_KEYS[value];
+  return key ? t(key) : value;
+}
+
+export function startBlockReason(
+  partId?: string,
+  script?: string,
+  projectId?: string,
+  source?: ScriptSource | null,
+): string | null {
   if (startsLocked()) return t("script.verifying");
-  if (partId && isRemovedEntry(partId, script)) return t("script.removed");
+  if (partId && isRemovedEntry(partId, script, projectId, source)) return t("script.removed");
   if (partId && script) {
     const part = findPart(partId, dash.groups);
-    const selected = part?.scripts?.find((item) => item.name === script);
+    const selected =
+      part?.scripts?.find(
+        (item) =>
+          item.name === script && (source == null || item.source == null || item.source === source),
+      ) ?? part?.scripts?.find((item) => item.name === script);
     if (selected && part && previewRequiresBuild(part, selected) && !part.build?.built) {
       return t("build.previewBlocked");
     }
@@ -105,16 +140,24 @@ export function startBlockReason(partId?: string, script?: string): string | nul
       }
     }
     if (selected?.blockedReason?.trim()) {
-      return selected.blockedReason.trim();
+      return blockedReasonText(selected.blockedReason) ?? selected.blockedReason.trim();
     }
   }
   return null;
 }
 
-export function startWarnReason(partId?: string, script?: string): string | null {
+export function startWarnReason(
+  partId?: string,
+  script?: string,
+  source?: ScriptSource | null,
+): string | null {
   if (!partId || !script) return null;
   const part = findPart(partId, dash.groups);
-  const selected = part?.scripts?.find((item) => item.name === script);
+  const selected =
+    part?.scripts?.find(
+      (item) =>
+        item.name === script && (source == null || item.source == null || item.source === source),
+    ) ?? part?.scripts?.find((item) => item.name === script);
   if (
     selected &&
     part &&

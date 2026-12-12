@@ -3,6 +3,7 @@
   import {
     appAutostartEnabled,
     appAutostartScript,
+    appAutostartSource,
     appAutostartTitle,
     dash,
     setAppAutostart,
@@ -71,8 +72,17 @@
   const autoScript = $derived.by(() => {
     if (!part || !canAutostart) return null;
     const saved = appAutostartScript(part.id);
-    if (saved && autostartCandidates.some((script) => script.name === saved)) return saved;
-    return defaultAutostartScript(part)?.name ?? autostartCandidates[0]?.name ?? null;
+    const savedSource = appAutostartSource(part.id);
+    // A known saved source is authoritative: never fall back to a same-name
+    // script from another plugin (it may be missing or blocked). Legacy
+    // source-less entries keep the historical name-only pick.
+    const savedCandidate = saved
+      ? autostartCandidates.find(
+          (script) =>
+            script.name === saved && (savedSource == null || script.source === savedSource),
+        )
+      : null;
+    return savedCandidate ?? defaultAutostartScript(part) ?? autostartCandidates[0] ?? null;
   });
   let tab = $state<"details" | "logs">("details");
   let detailsTab = $state<HTMLButtonElement | undefined>(undefined);
@@ -122,22 +132,39 @@
     return runningFor(part.id)?.script ?? scripts[0]?.name ?? null;
   });
 
-  const selectedScript = $derived(scripts.find((item) => item.name === scriptName) ?? null);
+  const selectedScript = $derived(
+    scripts.find(
+      (item) =>
+        item.name === scriptName &&
+        (runState.selectedSource == null ||
+          item.source == null ||
+          item.source === runState.selectedSource),
+    ) ??
+      scripts.find((item) => item.name === scriptName) ??
+      null,
+  );
+  const scriptSource = $derived(selectedScript?.source ?? runState.selectedSource ?? null);
 
   const current = $derived.by(() => {
     if (!part) return null;
     return (
-      (scriptName ? runningFor(part.id, scriptName) : null) ??
+      (scriptName ? runningFor(part.id, scriptName, scriptSource) : null) ??
       (runState.selectedId ? (runState.runs.find((run) => run.id === runState.selectedId) ?? null) : null) ??
-      latestRun(part.id, scriptName) ??
+      latestRun(part.id, scriptName, scriptSource) ??
       null
     );
   });
 
-  const live = $derived(part && scriptName ? runningFor(part.id, scriptName) : undefined);
-  const pending = $derived(part && scriptName ? isPending(part.id, scriptName) : false);
-  const startBlocked = $derived(part && scriptName && !live ? startBlockReason(part.id, scriptName) : null);
-  const startWarned = $derived(part && scriptName && !live ? startWarnReason(part.id, scriptName) : null);
+  const live = $derived(part && scriptName ? runningFor(part.id, scriptName, scriptSource) : undefined);
+  const pending = $derived(
+    part && scriptName ? isPending(part.id, scriptName, scriptSource) : false,
+  );
+  const startBlocked = $derived(
+    part && scriptName && !live ? startBlockReason(part.id, scriptName, undefined, scriptSource) : null,
+  );
+  const startWarned = $derived(
+    part && scriptName && !live ? startWarnReason(part.id, scriptName, scriptSource) : null,
+  );
   const ports = $derived(part ? displayPorts(part, runState.runs) : []);
   const databases = $derived(part ? partDatabases(part) : []);
   const health = $derived(live?.health ?? current?.health);
@@ -160,9 +187,11 @@
   const sourceHint = $derived(
     selectedScript?.source === "ahk"
       ? selectedScript.sourceName || "AutoHotkey"
-      : selectedScript && scriptSourceDiffers(selectedScript)
-        ? t("script.viaRoot", { name: selectedScript.sourceName || t("script.workspace") })
-        : null,
+      : selectedScript?.source === "python"
+        ? selectedScript.sourceName || t("script.python")
+        : selectedScript && scriptSourceDiffers(selectedScript)
+          ? t("script.viaRoot", { name: selectedScript.sourceName || t("script.workspace") })
+          : null,
   );
   const os = $derived(desktopOs());
   const explorerLabel = $derived(
@@ -325,14 +354,17 @@
             <label class="script-picker">
               <span>{t("script.label")}</span>
               <select
-                value={scriptName ?? ""}
+                value={selectedScript ? scriptEachKey(selectedScript) : ""}
                 onchange={(event) => {
-                  const value = (event.currentTarget as HTMLSelectElement).value;
-                  if (value) selectPart(part.id, value, true);
+                  const key = (event.currentTarget as HTMLSelectElement).value;
+                  const picked = scripts.find((script) => scriptEachKey(script) === key);
+                  if (picked) selectPart(part.id, picked.name, true, picked.source);
                 }}
               >
                 {#each scripts as script (scriptEachKey(script))}
-                  <option value={script.name}>{scriptLabel(script)}</option>
+                  <option value={scriptEachKey(script)}>
+                    {scriptLabel(script)}{#if script.source === "python"} · {t("script.python")}{/if}
+                  </option>
                 {/each}
               </select>
             </label>
@@ -365,7 +397,7 @@
                   class="btn danger"
                   type="button"
                   disabled={pending}
-                  onclick={() => scriptName && stopScript(part.id, scriptName)}
+                  onclick={() => scriptName && stopScript(part.id, scriptName, scriptSource)}
                 >
                   <Icon name="stop" size={12} /> {pending ? t("script.stopping") : t("script.stop")}
                 </button>
@@ -375,7 +407,7 @@
                     type="button"
                     disabled={pending || Boolean(startBlocked)}
                     title={startBlocked ?? t("script.restart")}
-                    onclick={() => scriptName && restartScript(part.id, scriptName, dash.groups)}
+                    onclick={() => scriptName && restartScript(part.id, scriptName, dash.groups, scriptSource)}
                   >
                     <Icon name="restart" size={14} /> {pending ? t("script.restarting") : t("script.restart")}
                   </button>
@@ -387,7 +419,7 @@
                     type="button"
                     disabled={pending || !scriptName || Boolean(startBlocked)}
                     title={startBlocked ?? t("script.start")}
-                    onclick={() => scriptName && startScript(part.id, scriptName, dash.groups)}
+                    onclick={() => scriptName && startScript(part.id, scriptName, dash.groups, scriptSource)}
                   >
                     <Icon name="play" size={12} /> {pending ? t("script.starting") : t("script.start")}
                   </button>
@@ -426,7 +458,8 @@
                   setAppAutostart(
                     part.id,
                     event.currentTarget.checked,
-                    autoScript ?? undefined,
+                    autoScript?.name ?? undefined,
+                    autoScript?.source ?? undefined,
                   )}
               />
               {t("autostart.appFull")}
@@ -438,17 +471,22 @@
               <label class="script-picker autostart-script">
                 <span>{t("autostart.script")}</span>
                 <select
-                  value={autoScript ?? ""}
+                  value={autoScript ? scriptEachKey(autoScript) : ""}
                   disabled={!systemOn || !part}
                   aria-label={t("autostart.script")}
                   onchange={(event) => {
                     if (!part) return;
-                    const value = (event.currentTarget as HTMLSelectElement).value;
-                    if (value) setAppAutostart(part.id, true, value);
+                    const key = (event.currentTarget as HTMLSelectElement).value;
+                    const picked = autostartCandidates.find(
+                      (script) => scriptEachKey(script) === key,
+                    );
+                    if (picked) setAppAutostart(part.id, true, picked.name, picked.source);
                   }}
                 >
                   {#each autostartCandidates as script (scriptEachKey(script))}
-                    <option value={script.name}>{scriptLabel(script)}</option>
+                    <option value={scriptEachKey(script)}>
+                      {scriptLabel(script)}{#if script.source === "python"} · {t("script.python")}{/if}
+                    </option>
                   {/each}
                 </select>
               </label>

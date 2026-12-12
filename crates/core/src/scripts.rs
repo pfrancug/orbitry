@@ -18,6 +18,23 @@ pub enum ScriptSource {
     Workspace,
     /// Top-level `.ahk` script from the AutoHotkey plugin. Present from 0.14.0.
     Ahk,
+    /// Runnable script produced by the Python plugin. Its `command` is the
+    /// exact interpreter line and is spawned directly, not through a package
+    /// manager. Present from Unreleased.
+    Python,
+}
+
+impl ScriptSource {
+    /// Stable short identifier for internal keys (log-retention buckets and
+    /// caches). Matches the serialized lowercase value; it is not an API.
+    pub fn key(self) -> &'static str {
+        match self {
+            ScriptSource::Package => "package",
+            ScriptSource::Workspace => "workspace",
+            ScriptSource::Ahk => "ahk",
+            ScriptSource::Python => "python",
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -383,4 +400,86 @@ fn split_command(command: &str) -> Vec<String> {
         tokens.push(current);
     }
     tokens
+}
+
+/// Find a script by name. When the caller knows the plugin source, the match
+/// must be exact: a same-name script from another plugin is a different
+/// script, so there is no name-only fallback (which would start or stop the
+/// wrong process). Only a source-less caller (older API payloads and stored
+/// autostart entries) resolves by name alone.
+pub fn find_script_by_name<'a>(
+    scripts: &'a [DetectedScript],
+    name: &str,
+    source: Option<ScriptSource>,
+) -> Option<&'a DetectedScript> {
+    match source {
+        Some(source) => scripts
+            .iter()
+            .find(|script| script.name == name && script.source == source),
+        None => scripts.iter().find(|script| script.name == name),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn script(name: &str, source: ScriptSource) -> DetectedScript {
+        DetectedScript {
+            name: name.into(),
+            command: "cmd".into(),
+            kind: ScriptKind::Dev,
+            scope: ScriptScope::Shared,
+            cwd: None,
+            source,
+            source_name: None,
+            label: None,
+            ahk_version: None,
+            blocked_reason: None,
+            autostart_eligible: false,
+        }
+    }
+
+    #[test]
+    fn script_lookup_is_exact_for_source_aware_callers() {
+        // A Node `dev` and a Python `dev` are different scripts.
+        let scripts = vec![
+            script("dev", ScriptSource::Package),
+            script("dev", ScriptSource::Python),
+        ];
+        assert_eq!(
+            find_script_by_name(&scripts, "dev", Some(ScriptSource::Python))
+                .map(|item| item.source),
+            Some(ScriptSource::Python)
+        );
+        assert_eq!(
+            find_script_by_name(&scripts, "dev", Some(ScriptSource::Package))
+                .map(|item| item.source),
+            Some(ScriptSource::Package)
+        );
+        // No exact source match: never fall back to another plugin's script.
+        assert_eq!(find_script_by_name(&scripts, "dev", Some(ScriptSource::Ahk)), None);
+        // Source-less callers (older payloads/configs) resolve by name alone.
+        assert_eq!(
+            find_script_by_name(&scripts, "dev", None).map(|item| item.source),
+            Some(ScriptSource::Package)
+        );
+        assert_eq!(find_script_by_name(&scripts, "missing", None), None);
+    }
+
+    #[test]
+    fn script_source_keys_are_distinct() {
+        // Retained-log buckets and other internal keys must not collide when
+        // two plugins expose the same script name.
+        let keys: Vec<&str> = [
+            ScriptSource::Package,
+            ScriptSource::Workspace,
+            ScriptSource::Ahk,
+            ScriptSource::Python,
+        ]
+        .iter()
+        .map(|source| source.key())
+        .collect();
+        assert_eq!(keys, ["package", "workspace", "ahk", "python"]);
+    }
 }

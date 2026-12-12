@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use crate::error::{CoreError, CoreResult};
+use crate::scripts::ScriptSource;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -149,13 +150,17 @@ fn default_log_limit_mb() -> u32 {
     crate::logs::DEFAULT_LOG_LIMIT_MB
 }
 
-/// Per-app autostart entry. `script` is the package/AHK script name to run.
+/// Per-app autostart entry. `script` is the package/AHK/Python script name to
+/// run; `source` disambiguates a name shared by different plugins and stays
+/// optional so older configs keep resolving by name alone.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AutostartApp {
     #[serde(rename = "partId")]
     pub part_id: String,
     pub script: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<ScriptSource>,
 }
 
 impl<'de> Deserialize<'de> for AutostartApp {
@@ -172,14 +177,25 @@ impl<'de> Deserialize<'de> for AutostartApp {
                 part_id: String,
                 #[serde(default)]
                 script: String,
+                #[serde(default)]
+                source: Option<ScriptSource>,
             },
         }
         match Raw::deserialize(deserializer)? {
             Raw::Legacy(part_id) => Ok(Self {
                 part_id,
                 script: String::new(),
+                source: None,
             }),
-            Raw::Entry { part_id, script } => Ok(Self { part_id, script }),
+            Raw::Entry {
+                part_id,
+                script,
+                source,
+            } => Ok(Self {
+                part_id,
+                script,
+                source,
+            }),
         }
     }
 }
@@ -189,6 +205,23 @@ impl AutostartApp {
         Self {
             part_id: part_id.into(),
             script: script.into(),
+            source: None,
+        }
+    }
+
+    /// Resolved entry that stores the exact script source for every source
+    /// (including `Package`), so a same-name script from another plugin can
+    /// never be picked after a rescan. `source` stays optional on the wire so
+    /// older configs (which omit it) keep loading.
+    pub fn resolved(
+        part_id: impl Into<String>,
+        script: impl Into<String>,
+        source: ScriptSource,
+    ) -> Self {
+        Self {
+            part_id: part_id.into(),
+            script: script.into(),
+            source: Some(source),
         }
     }
 }
@@ -342,6 +375,12 @@ impl Config {
                 // Last write wins for the script when the same part appears twice.
                 if !entry.script.is_empty() {
                     existing.script = entry.script;
+                    // A later duplicate without a source is a legacy row: keep
+                    // the source already resolved for this app instead of
+                    // clearing it. Mirrors `appAutostartEntries` in the UI.
+                    if let Some(source) = entry.source {
+                        existing.source = Some(source);
+                    }
                 }
                 continue;
             }
@@ -537,4 +576,43 @@ pub fn strip_bom(data: &[u8]) -> &[u8] {
 
 pub fn canonical(path: &Path) -> PathBuf {
     fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn duplicate_autostart_without_a_source_keeps_the_known_source() {
+        let mut config = Config {
+            autostart_apps: vec![
+                AutostartApp::resolved("/tmp/app", "dev", ScriptSource::Python),
+                AutostartApp::new("/tmp/app", "dev"),
+            ],
+            ..Config::default()
+        };
+        config.normalize_autostart_apps();
+        assert_eq!(config.autostart_apps.len(), 1);
+        assert_eq!(config.autostart_apps[0].script, "dev");
+        assert_eq!(
+            config.autostart_apps[0].source,
+            Some(ScriptSource::Python),
+            "a later legacy duplicate must not clear the resolved source"
+        );
+    }
+
+    #[test]
+    fn duplicate_autostart_with_a_source_updates_the_source() {
+        let mut config = Config {
+            autostart_apps: vec![
+                AutostartApp::resolved("/tmp/app", "dev", ScriptSource::Python),
+                AutostartApp::resolved("/tmp/app", "dev", ScriptSource::Package),
+            ],
+            ..Config::default()
+        };
+        config.normalize_autostart_apps();
+        assert_eq!(config.autostart_apps.len(), 1);
+        assert_eq!(config.autostart_apps[0].script, "dev");
+        assert_eq!(config.autostart_apps[0].source, Some(ScriptSource::Package));
+    }
 }

@@ -1001,34 +1001,67 @@ async function runSmoke(base) {
       errors.push("stopped demo-app/web build missing from Recently used while dev is running");
     }
 
-    // Regression: the Overview Problems KPI opens a detail listing EVERY
-    // counted problem — deduped issue warnings (served by both payloads)
-    // plus the failed run and the health-fail run — grouped by project,
-    // with the corrupt_* warning naming the corrupt store. Count in the
-    // KPI, the popover header, and the listed items must all match.
+    // Regression: the Overview Problems KPI opens a MODAL listing EVERY
+    // counted problem — deduped issue warnings (served by both payloads),
+    // the failed run, and the health-fail run — grouped by app, with the
+    // corrupt_* warning in a separate "Orbitry data" section first. The
+    // KPI, the dialog header and the listed rows must all match.
     const expectedProblems = mockWarnings.length + 1 + 1; // + failed run, + health-fail run
+    const kpiTrigger = page.locator("button[data-problems-kpi]");
+    if ((await page.locator("[data-problems-kpi]").evaluate((el) => el.tagName)) !== "BUTTON") {
+      errors.push("overview Problems KPI is not a button");
+    }
     const kpiCountText = await page.locator("button[data-problems-kpi] b").innerText().catch(() => "");
     if (Number(kpiCountText) !== expectedProblems) {
       errors.push(`overview Problems KPI count ${kpiCountText} !== expected ${expectedProblems}`);
     }
-    await page.locator("button[data-problems-kpi]").click();
+    const kpiAttrs = await kpiTrigger.evaluate((el) => ({
+      haspopup: el.getAttribute("aria-haspopup"),
+      expanded: el.getAttribute("aria-expanded"),
+    }));
+    if (kpiAttrs.haspopup !== "dialog" || kpiAttrs.expanded !== "false") {
+      errors.push(`problems KPI trigger attrs wrong before open: ${JSON.stringify(kpiAttrs)}`);
+    }
+    await kpiTrigger.click();
+    await page.waitForSelector("#overview-problems-dialog", { timeout: 10_000 });
+    const dialogAttrs = await page.locator("#overview-problems-dialog").evaluate((el) => ({
+      role: el.getAttribute("role"),
+      modal: el.getAttribute("aria-modal"),
+    }));
+    if (dialogAttrs.role !== "dialog" || dialogAttrs.modal !== "true") {
+      errors.push(`problems dialog is not an accessible modal: ${JSON.stringify(dialogAttrs)}`);
+    }
+    const openAttrs = await kpiTrigger.evaluate((el) => ({
+      expanded: el.getAttribute("aria-expanded"),
+      controls: el.getAttribute("aria-controls"),
+    }));
+    if (openAttrs.expanded !== "true" || openAttrs.controls !== "overview-problems-dialog") {
+      errors.push(`problems KPI trigger attrs wrong while open: ${JSON.stringify(openAttrs)}`);
+    }
+    const initialFocus = await page.evaluate(() => document.activeElement?.getAttribute("aria-label") ?? "");
+    if (initialFocus !== "Close") {
+      errors.push(`problems dialog initial focus is "${initialFocus}", expected the close button`);
+    }
     await page.waitForSelector("[data-problem-item]", { timeout: 10_000 });
     const problemItems = await page
       .locator("[data-problem-item]")
       .evaluateAll((els) => els.map((el) => (el.textContent || "").replace(/\s+/g, " ").trim()));
     if (problemItems.length !== expectedProblems) {
-      errors.push(`problems detail lists ${problemItems.length} items, KPI counted ${expectedProblems}`);
+      errors.push(`problems dialog lists ${problemItems.length} items, KPI counted ${expectedProblems}`);
     }
     const popCountText = await page.locator("[data-problems-count]").innerText().catch(() => "");
     if (Number(popCountText) !== expectedProblems) {
-      errors.push(`problems popover header count ${popCountText} !== expected ${expectedProblems}`);
+      errors.push(`problems dialog header count ${popCountText} !== expected ${expectedProblems}`);
     }
     const problemGroupLabels = await page
       .locator("[data-problem-group]")
       .evaluateAll((els) => els.map((el) => el.getAttribute("data-problem-group") || ""));
+    if (problemGroupLabels[0] !== "Orbitry data") {
+      errors.push(`problems dialog must lead with the Orbitry data section (groups: ${problemGroupLabels.join(", ")})`);
+    }
     for (const label of ["demo-app", "inventory-api", "Orbitry data"]) {
       if (!problemGroupLabels.includes(label)) {
-        errors.push(`problems detail missing group for ${label} (groups: ${problemGroupLabels.join(", ")})`);
+        errors.push(`problems dialog missing group for ${label} (groups: ${problemGroupLabels.join(", ")})`);
       }
     }
     const allProblemText = problemItems.join("\n");
@@ -1040,23 +1073,41 @@ async function runSmoke(base) {
       "health check failed",
       "Sign-in sessions",
       "Saved sign-in sessions could not be loaded",
+      "Port 5173",
     ]) {
       if (!allProblemText.includes(needle)) {
-        errors.push(`problems detail missing "${needle}"`);
+        errors.push(`problems dialog missing "${needle}"`);
       }
     }
-    if (!(await page.locator("#overview-problems-popover", { hasText: "Still present" }).count())) {
-      errors.push("problems detail missing still-present/latest-state line");
+    if (!(await page.locator("#overview-problems-dialog", { hasText: "Still present" }).count())) {
+      errors.push("problems dialog missing still-present/latest-state line");
+    }
+    // A corrupt_* data problem carries no app identity: it is listed and
+    // counted, but must not offer navigation.
+    const corruptNav = await page
+      .locator('[data-problem-item][data-problem-code="corrupt_sessions"] button, [data-problem-item][data-problem-code="corrupt_sessions"] a')
+      .count();
+    if (corruptNav) {
+      errors.push("corrupt data problem offers a navigation control");
     }
     await page.keyboard.press("Escape");
-    await page.waitForSelector("#overview-problems-popover", { state: "detached", timeout: 10_000 }).catch(() => {
-      errors.push("problems popover did not close on Escape");
+    await page.waitForSelector("#overview-problems-dialog", { state: "detached", timeout: 10_000 }).catch(() => {
+      errors.push("problems dialog did not close on Escape");
     });
     const focusBackOnKpi = await page.evaluate(() => {
       const el = document.activeElement;
       return Boolean(el?.hasAttribute?.("data-problems-kpi"));
     });
-    if (!focusBackOnKpi) errors.push("Escape from problems popover did not return focus to the KPI");
+    if (!focusBackOnKpi) errors.push("Escape from problems dialog did not return focus to the KPI");
+
+    // Clicking a problem row navigates: the failed run opens its persisted
+    // log tab at /logs?run=<id>.
+    await page.locator("button[data-problems-kpi]").click();
+    await page.waitForSelector("#overview-problems-dialog", { timeout: 10_000 });
+    await page.locator('[data-problem-item][data-problem-code="failed_run"]').click();
+    await page.waitForURL(/\/logs\?run=run-inventory-dev-failed/, { timeout: 10_000 }).catch(() => {
+      errors.push(`clicking the failed-run problem did not open its logs (url ${page.url()})`);
+    });
 
     // Regression (B1): an ignored project is muted on the Problems KPI too.
     // Seed a project with a failed run AND a health-fail run, prove the
@@ -1166,8 +1217,8 @@ async function runSmoke(base) {
         errors.push(`problems detail shows a group for the ignored project (groups: ${mutedGroups.join(", ")})`);
       }
       await page.keyboard.press("Escape");
-      await page.waitForSelector("#overview-problems-popover", { state: "detached", timeout: 10_000 }).catch(() => {
-        errors.push("problems popover did not close on Escape after the ignored-project case");
+      await page.waitForSelector("#overview-problems-dialog", { state: "detached", timeout: 10_000 }).catch(() => {
+        errors.push("problems dialog did not close on Escape after the ignored-project case");
       });
     } finally {
       configState.ignoredProjects = [];

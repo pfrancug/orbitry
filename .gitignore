@@ -34,3 +34,24 @@ ehthumbs.db
 
 # Agent-internal working files (local only, never shipped)
 .agents/
+
+# AI agents and editors (local only)
+AGENTS.md
+CLAUDE.md
+opencode.json
+.opencode/
+.agents/
+.claude/
+.cursor/
+.cursorrules
+.vscode/
+.idea/
+.cline/
+.clinerules
+.windsurf/
+.windsurfrules
+.continue/
+.aider*
+.codex/
+.gemini/
+.github/copilot-instructions.md

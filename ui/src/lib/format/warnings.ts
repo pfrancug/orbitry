@@ -112,6 +112,7 @@ export type ProblemItem = {
   partId?: string | null;
   runId?: string | null;
   script?: string | null;
+  port?: number | null;
   at?: number | null;
 };
 
@@ -168,6 +169,7 @@ export function problemItems(
       partId: warning.partId ?? null,
       runId: warning.runId ?? null,
       script: run?.script ?? null,
+      port: warning.port ?? null,
       at: null,
     });
   }
